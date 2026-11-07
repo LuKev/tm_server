@@ -61,6 +61,72 @@ func (g *graph) Apply(action az.SearchAction) error {
 
 type constantEvaluator struct{}
 
+type transportEvaluator struct{ batches [][]az.EvaluationRequest }
+
+func (e *transportEvaluator) Evaluate(_ context.Context, requests []az.EvaluationRequest) ([]az.EvaluationResult, error) {
+	e.batches = append(e.batches, requests)
+	results := make([]az.EvaluationResult, len(requests))
+	for i, request := range requests {
+		logits := make([]float32, len(request.Actions))
+		for j, action := range request.Actions {
+			logits[j] = float32(action.Amount)
+		}
+		results[i] = az.EvaluationResult{PolicyLogits: logits, Value: .25}
+	}
+	return results, nil
+}
+
+func TestTransportModesCanonicalOrderingAndNoMutation(t *testing.T) {
+	positions := map[int]az.Position{7: &graph{}, 9: &graph{node: 1}}
+	e := &transportEvaluator{}
+	views, err := transportProbe(context.Background(), e, positions, []int{7, 9})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(e.batches) != 5 {
+		t.Fatalf("unexpected calls: %d", len(e.batches))
+	}
+	for i, want := range []int{1, 1, 2, 2, 3} {
+		if len(e.batches[i]) != want {
+			t.Fatal("wrong batch layout")
+		}
+	}
+	if e.batches[3][0].Actions[0].Amount != 3 || e.batches[3][0].Actions[2].Amount != 1 {
+		t.Fatal("action permutation absent")
+	}
+	for _, mode := range []string{"batch", "reversed_actions"} {
+		if !reflect.DeepEqual(views[mode], views["singles"]) {
+			t.Fatalf("canonical mismatch %s", mode)
+		}
+	}
+	if !reflect.DeepEqual(views["repeated_state"][:2], views["singles"]) || !reflect.DeepEqual(views["repeated_state"][2], views["singles"][0]) {
+		t.Fatal("duplicate lost or changed")
+	}
+	if views["singles"][0].Ply != 7 || views["singles"][0].Hash != positions[7].CanonicalHash().String() || !reflect.DeepEqual(views["singles"][0].PolicyLogits, []float32{1, 2, 3}) {
+		t.Fatal("row identity wrong")
+	}
+	if positions[7].(*graph).node != 0 || positions[7].LegalActions()[0].Amount != 1 {
+		t.Fatal("input mutated")
+	}
+}
+
+func TestTransportRejectsMalformedResults(t *testing.T) {
+	positions := map[int]az.Position{0: &graph{}}
+	for _, results := range [][]az.EvaluationResult{
+		nil,
+		{{PolicyLogits: []float32{1}, Value: 0}},
+		{{PolicyLogits: []float32{1, 2, 3}, Value: 2}},
+		{{PolicyLogits: []float32{1, 2, float32(math.NaN())}, Value: 0}},
+	} {
+		if _, err := transportProbe(context.Background(), &reusedEvaluator{results: results}, positions, []int{0}); err == nil {
+			t.Fatal("accepted malformed output")
+		}
+	}
+	if _, err := transportProbe(context.Background(), constantEvaluator{}, positions, nil); err == nil {
+		t.Fatal("accepted empty selection")
+	}
+}
+
 func (constantEvaluator) Evaluate(_ context.Context, requests []az.EvaluationRequest) ([]az.EvaluationResult, error) {
 	results := make([]az.EvaluationResult, len(requests))
 	for i, request := range requests {

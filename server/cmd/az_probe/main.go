@@ -61,6 +61,91 @@ type positionView struct {
 	Searches       []searchView    `json:"searches"`
 }
 
+// Transport rows always expose canonical action order, even when the request
+// deliberately permuted actions. No softmax or search touches these logits.
+type transportRow struct {
+	Ply           int         `json:"ply"`
+	Hash          string      `json:"state_hash"`
+	DecisionOwner az.PlayerID `json:"decision_owner"`
+	ActionKeys    []string    `json:"action_keys"`
+	PolicyLogits  []float32   `json:"policy_logits"`
+	Value         float32     `json:"value"`
+}
+
+func transportBatch(ctx context.Context, evaluator az.Evaluator, positions map[int]az.Position, plies []int, reverse bool) ([]transportRow, error) {
+	requests := make([]az.EvaluationRequest, len(plies))
+	for i, ply := range plies {
+		p := positions[ply]
+		if p == nil || p.IsTerminal() {
+			return nil, fmt.Errorf("transport requires nonterminal position at ply %d", ply)
+		}
+		actions := append([]az.SearchAction(nil), p.LegalActions()...)
+		if reverse {
+			for a, b := 0, len(actions)-1; a < b; a, b = a+1, b-1 {
+				actions[a], actions[b] = actions[b], actions[a]
+			}
+		}
+		requests[i] = az.EvaluationRequest{Position: p, Actions: actions}
+	}
+	results, err := evaluator.Evaluate(ctx, requests)
+	if err != nil {
+		return nil, err
+	}
+	if len(results) != len(requests) {
+		return nil, fmt.Errorf("transport evaluation count mismatch")
+	}
+	rows := make([]transportRow, len(plies))
+	for i, result := range results {
+		actions := positions[plies[i]].LegalActions()
+		if len(result.PolicyLogits) != len(actions) {
+			return nil, fmt.Errorf("transport policy count mismatch")
+		}
+		if math.IsNaN(float64(result.Value)) || math.IsInf(float64(result.Value), 0) || result.Value < -1 || result.Value > 1 {
+			return nil, fmt.Errorf("invalid transport value")
+		}
+		row := transportRow{Ply: plies[i], Hash: positions[plies[i]].CanonicalHash().String(), DecisionOwner: positions[plies[i]].DecisionPlayer(), ActionKeys: make([]string, len(actions)), PolicyLogits: make([]float32, len(actions)), Value: result.Value}
+		for j, action := range actions {
+			index := j
+			if reverse {
+				index = len(actions) - 1 - j
+			}
+			logit := result.PolicyLogits[index]
+			if math.IsNaN(float64(logit)) || math.IsInf(float64(logit), 0) {
+				return nil, fmt.Errorf("invalid transport logit")
+			}
+			row.ActionKeys[j], row.PolicyLogits[j] = action.Key(), logit
+		}
+		rows[i] = row
+	}
+	return rows, nil
+}
+
+func transportProbe(ctx context.Context, evaluator az.Evaluator, positions map[int]az.Position, plies []int) (map[string][]transportRow, error) {
+	if len(plies) == 0 {
+		return nil, fmt.Errorf("transport requires selected plies")
+	}
+	views := map[string][]transportRow{"singles": {}}
+	for _, ply := range plies {
+		rows, err := transportBatch(ctx, evaluator, positions, []int{ply}, false)
+		if err != nil {
+			return nil, err
+		}
+		views["singles"] = append(views["singles"], rows...)
+	}
+	for _, mode := range []string{"batch", "reversed_actions", "repeated_state"} {
+		selected := append([]int(nil), plies...)
+		if mode == "repeated_state" {
+			selected = append(selected, plies[0])
+		}
+		rows, err := transportBatch(ctx, evaluator, positions, selected, mode == "reversed_actions")
+		if err != nil {
+			return nil, err
+		}
+		views[mode] = rows
+	}
+	return views, nil
+}
+
 func replayPositions(t az.Trajectory, plies []int) (map[int]az.Position, error) {
 	if az.IsHoldoutSeed(t.Manifest.Seed) {
 		return nil, fmt.Errorf("probe accepts self-play, not reserved evaluation setups")
@@ -298,6 +383,7 @@ func run() error {
 	seed := flag.Int64("search-seed", 1, "controlled diagnostic seed base; not replay of archived self-play RNG")
 	epsilon := flag.Float64("dirichlet-epsilon", 0, "root noise weight for MCTS only, in [0,1]; policy-only always uses raw priors")
 	concentration := flag.Float64("dirichlet-concentration", 10, "positive total root Dirichlet concentration")
+	transportOnly := flag.Bool("transport-only", false, "compare raw evaluator outputs across batching/action order; skip all search and child evaluations")
 	flag.Parse()
 	if err := validateNoise(*epsilon, *concentration); err != nil {
 		return err
@@ -335,6 +421,17 @@ func run() error {
 		return err
 	}
 	defer evaluator.Close()
+	if *transportOnly {
+		transport, err := transportProbe(ctx, evaluator, positions, plies)
+		if err != nil {
+			return err
+		}
+		source := map[string]any{"kind": "frozen_checkpoint"}
+		if *randomSeed != "" {
+			source = map[string]any{"kind": "random_initialization", "model_seed": options.Seed}
+		}
+		return publish(*output, map[string]any{"format_version": 1, "purpose": "archived self-play evaluator transport diagnostic; no search or training", "engine_commit": *commit, "trajectory_sha256": ref.SHA256, "trajectory_manifest": t.Manifest, "model_source": source, "checkpoint": evaluator.Metadata(), "transport": transport})
+	}
 	views := []positionView{}
 	for _, ply := range plies {
 		config := az.SearchConfig{Seed: *seed + int64(ply), DirichletEpsilon: *epsilon, DirichletTotalConcentration: *concentration}

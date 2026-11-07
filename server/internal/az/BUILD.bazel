@@ -69,6 +69,24 @@ py_library(
 )
 
 py_binary(
+    name = "az_transport_probe",
+    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/inference.py", "python/transport_probe.py"],
+    legacy_create_init = 0,
+    main = "python/transport_probe.py",
+    visibility = ["//visibility:public"],
+    deps = [":python_core"],
+)
+
+py_test(
+    name = "transport_probe_test",
+    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/inference.py", "python/transport_probe.py", "python/transport_probe_test.py"],
+    legacy_create_init = 0,
+    main = "python/transport_probe_test.py",
+    deps = [":python_core"],
+    size = "small",
+)
+
+py_binary(
     name = "az_inference",
     srcs = ["python/inference.py"],
     legacy_create_init = 0,
