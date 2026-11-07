@@ -12,6 +12,37 @@ import (
 	"github.com/lukev/tm_server/internal/az"
 )
 
+// zeroLearnedValue is a diagnostic intervention. MCTS still handles terminal
+// utility directly; only evaluator predictions are replaced.
+type zeroLearnedValue struct{ az.Evaluator }
+
+func (e zeroLearnedValue) Evaluate(ctx context.Context, requests []az.EvaluationRequest) ([]az.EvaluationResult, error) {
+	results, err := e.Evaluator.Evaluate(ctx, requests)
+	if err != nil {
+		return nil, err
+	}
+	output := append([]az.EvaluationResult(nil), results...)
+	for i := range output {
+		output[i].Value = 0
+	}
+	return output, nil
+}
+
+func (e zeroLearnedValue) ModelID() string {
+	identified, ok := e.Evaluator.(interface{ ModelID() string })
+	if !ok || identified.ModelID() == "" {
+		return ""
+	}
+	return identified.ModelID() + "/zero-learned-value"
+}
+
+func (e zeroLearnedValue) CheckpointSHA256() string {
+	if identified, ok := e.Evaluator.(interface{ CheckpointSHA256() string }); ok {
+		return identified.CheckpointSHA256()
+	}
+	return ""
+}
+
 func main() {
 	var (
 		inference           = flag.String("inference", "", "path to az_inference")
@@ -20,6 +51,8 @@ func main() {
 		baselineCheckpoint  = flag.String("baseline-checkpoint", "", "baseline snapshot; empty uses random initialization")
 		baselineLatest      = flag.String("baseline-latest", "", "baseline latest.json")
 		baselineUniform     = flag.Bool("baseline-uniform", false, "use exact uniform-policy/zero-value ancestor")
+		candidateZeroValue  = flag.Bool("candidate-zero-value", false, "diagnostic: replace candidate learned values with zero; retain exact terminal outcomes")
+		baselineZeroValue   = flag.Bool("baseline-zero-value", false, "diagnostic: replace baseline learned values with zero; retain exact terminal outcomes")
 		candidateMode       = flag.String("candidate-mode", "mcts", "candidate decision mode: mcts, policy, random, heuristic")
 		baselineMode        = flag.String("baseline-mode", "mcts", "baseline decision mode: mcts, policy, random, heuristic; uniform MCTS is not random play")
 		suite               = flag.String("suite", "development", "development or confirmatory; confirmatory requires a preregistered fixed sample")
@@ -49,6 +82,9 @@ func main() {
 		}
 	}
 	neural := func(mode string) bool { return mode == "mcts" || mode == "policy" }
+	if (*candidateZeroValue && *candidateMode != "mcts") || (*baselineZeroValue && (*baselineMode != "mcts" || *baselineUniform)) {
+		fatal(fmt.Errorf("zero-value diagnostics require MCTS agents without --baseline-uniform"))
+	}
 	if *inference == "" && (neural(*candidateMode) || (neural(*baselineMode) && !*baselineUniform)) {
 		fatal(fmt.Errorf("--inference is required for neural agents"))
 	}
@@ -98,6 +134,14 @@ func main() {
 		}
 	}
 
+	// Apply after process sharing so an intervention on one side cannot leak
+	// into the other side when both use the same underlying checkpoint process.
+	if *candidateZeroValue {
+		candidate = zeroLearnedValue{candidate}
+	}
+	if *baselineZeroValue {
+		baseline = zeroLearnedValue{baseline}
+	}
 	cases := az.HoldoutCases()
 	if *suite == "confirmatory" {
 		cases = az.ConfirmatoryCases()

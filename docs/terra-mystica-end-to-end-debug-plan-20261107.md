@@ -1,5 +1,11 @@
 # End-to-end learning debug plan — 2026-11-07
 
+**Status: resumed for one hour at the user's explicit request.** Authorized window:
+November7 15:09:37–16:09:37 PST (23:09:37–00:09:37 UTC). D0–D2 remain complete;
+D3 resumes in new attempt directories, preserving the interrupted comparison.
+Stop experiment processes and pause follow-up at the deadline. Do not extend
+the work window automatically. Preserve all completed and interrupted evidence.
+
 ## Objective and interpretation
 
 Find the first failing boundary in the actual Terra Mystica learning loop, repair
@@ -28,6 +34,13 @@ document refines R5 of the remediation plan; R6/scaling remains gated.
   results. Never overwrite or restart October queues.
 - Keep the final confirmatory suite untouched. Development comparisons do not
   become independent confirmation by being rerun.
+- Reserve each D3 output directory atomically before starting; the evaluation
+  command alone does not prevent a second comparison in an existing directory.
+  If interrupted, inspect processes and complete/failed reports first. Resume
+  only unfinished comparisons in a new explicitly linked attempt directory,
+  preserving original attempts and documenting wasted compute. The arena does
+  not persist every partial game, so do not claim per-game recovery or count
+  interrupted unpublished games as independent evidence.
 
 ## D0 — Freeze baseline and reproduce the current system
 
@@ -115,6 +128,10 @@ VP margin, natural completion/failure counts, actual compute and identities.
 Do not pool seeds or call equal-game budgets equal compute. The primary gate
 requires a lower paired95% score bound above50% for both seeds at32 simulations.
 This is a conservative development gate, not a claim about all factions/setups.
+The existing Hoeffding interval has an unclipped half-width about25.67 percentage
+points at28 pairs: this screen can certify only a large benefit. An inconclusive
+result must lead to a separately preregistered precision experiment on fresh
+development setups, not a posthoc narrower interval or a claim of no effect.
 
 - If mechanics fail, return to D1/D2.
 - If search reliably hurts, investigate D2's value/prior/exploration mechanisms;
@@ -125,28 +142,54 @@ This is a conservative development gate, not a claim about all factions/setups.
 
 ## D4 — Isolate distillation and validation (conditional on D3)
 
-Before launching, freeze a small optimizer/reuse protocol with exact budgets in
-this document, informed by D2/D3 rather than an open-ended sweep. Use the full
-frozen self-play replay and a deterministic whole-game development split. Keep
-state overlaps across splits visible; do not reuse final evaluation games.
+Use targets from the teacher actually tested in D3, not October cycle1 targets
+from a different model. Generate32 fresh ordinary-start self-play games per seed
+with the frozen cycle4 teacher,32 simulations, temperature1, root epsilon0.25,
+total concentration10. Freeze exact setup/search seed ranges and all command
+arguments before generation; no selection based on outcomes. Freeze this replay
+before fitting. Assign24 whole games to training and8 to validation by a seeded
+uniform permutation (RNG1108); bind filenames/hashes. Keep any canonical-state
+overlaps visible and exclude no games based on their results. This is a pilot
+validation split, not an independent strength test.
+
+Use a bounded2×2 diagnostic: current SGD0.0001/momentum0.9 versus AdamW0.001/
+betas(0.9,0.999)/epsilon1e-8, each at1 and4 expected examples drawn per eligible
+training position. Both use batch32, weight decay0.0001, FP32 MPS, one thread.
+Steps=ceil(exposure×eligible_positions/32). Uniform position sampling remains
+unchanged; initialize each arm from the identical tested parent, with fresh
+optimizer state in every arm so optimizer-package comparisons are explicit.
+Record this reset; it is not a claim of equivalence to continued momentum.
+Use a common RNG1109 minibatch prefix across arms. No adaptive extra arms.
 
 Start each condition from the identical parent checkpoint and preserve the
 original joint policy/value objective and targets. Report draws per eligible
 position (updates×batch/replay size), forced-action fraction, policy KL/entropy,
 value calibration and saturation by decision owner/phase/faction. Report both
 training and whole-game validation, with game-level uncertainty where meaningful.
+Candidate gate: policy KL improves from the parent by at least20% on training
+and5% on whole-game validation in both seeds; validation value MSE may not worsen
+by more than5%. These are prespecified pilot screening thresholds, not universal
+learning laws or statistical strength claims. If several pass, choose the lower
+reuse budget first, then lower mean relative validation KL (report each seed).
 Select no candidate merely for a lower training loss. Any candidate saved for
 evaluation is explicitly experimental and cannot silently replace actor inputs.
 
-Test child vs parent both policy-only and at common search budget; reuse paired
-development evaluation and separate seeds. A trained child that fits but does not
-improve decisions is a failed transfer, not a successful learning iteration.
+Test the selected child vs parent both policy-only and at common32 search, all28
+paired development cases for each seed/mode,224 games. The common-search lower
+paired95% bound must exceed50% in both seeds to advance. Policy-only results are
+mechanistic secondary evidence. A trained child that fits but does not improve
+decisions is a failed transfer, not a successful learning iteration. Inconclusive
+arenas require a separately declared precision experiment rather than promotion.
 
 ## D5 — Validate one full feedback loop, then replicate
 
-Only after D4 identifies a candidate: freeze a bounded fresh pure-self-play
-protocol before execution, with two random-initialized seeds and unchanged
-ordinary starts. Track parent→actor→replay→learner→child hashes at every cycle.
+Only after D4 identifies and validates a candidate: freeze a bounded fresh
+pure-self-play protocol before execution, with two random-initialized seeds,
+four cycles of32 games each, selected optimizer/reuse package,32 simulations,
+unchanged main CNN/joint objective and ordinary starts. This is256 training games
+total, not unrestricted autonomous scaling. Freeze exact seeds/replay window,
+checkpoint evaluation schedule and baseline identities before launch. Track
+parent→actor→replay→learner→child hashes at every cycle.
 Confirm actual actor predictions match the child's saved weights, then measure
 learning curves against fixed baselines at common search budgets. Report all
 scheduled checkpoints; do not cherry-pick the best one.
@@ -159,7 +202,85 @@ claim that the whole system works.
 
 ## Execution ledger
 
-- D0: Go AZ and Python regressions passed on November7 before this plan;
-  checkpoint/source freezing and new-tool verification pending.
-- D1: transport diagnostic implementation in progress; no diagnostic runs yet.
-- D2–D5: not started. Later stages are conditional, not promised positive results.
+- D0: Go AZ and Python regressions passed November7 (180.1s/35.8s).
+  New transport Go/Python tests passed uncached (6.3s/2.0s). Diagnostic source
+  pinned `47b6993c0646146e2806ebbca74fc3642def70bc`; clean tracked tree at launch.
+- D1: both seeds passed all68 comparison groups,16 selected states each.
+  Maximum absolute logit/value differences44=9.711815e-7,55=1.316112e-6,
+  below the unchanged tolerances. Eight sampled games replayed completely with
+  exact action/state/owner transitions and natural termination. Reports and
+  actor provenance: `artifacts/az/end-to-end-20261107/transport-seed{44,55}/`.
+  This excludes a numerical transport mismatch for the tested cases, not every
+  possible state/device. No weights were written or adopted.
+- D2: completed32 reports with adversarial review; all192 MCTS roots have exact
+  requested visit counts. The targeted exact search tests passed2.3s. Across
+  four states per seed, noise-free targets matched exactly between RNG seeds.
+  Noise-on mean total-variation distances at8/32/128 simulations were
+ 44=.28125/.140625/.119141 and55=.53125/.179688/.185547. Learned values changed
+  decisions in some states, but neither variability nor sensitivity proves
+  stronger play or biased value estimates. Outputs: `search/` under the root.
+- D3: launched02:06 PST November7 using `run-d3.sh`, session40971, process
+  group74582. Stopped via SIGTERM at the user's request about02:07 PST; all
+  queue/evaluator/inference processes confirmed exited. The first seed44/32
+  comparison published an interrupted report; it is not a completed strength
+  result. Preserve its directory and all reports. A future authorized model
+  must inspect it and use a new linked attempt directory for this unfinished
+  comparison, not rerun the whole script over existing outputs.
+- D4/D5: not started. Later stages are conditional, not promised positive results.
+- One-hour continuation: seed44/32 recovery completed56 natural games and28
+  complete pairs with zero infrastructure failures. Search versus the identical
+  raw-policy checkpoint scored30W/1D/25L,54.46% (paired95% interval28.80–80.13%),
+  mean margin+0.75VP. This is inconclusive and does not satisfy the primary gate.
+  Seed55/32 completed28W/1D/27L,50.89% (paired95% interval25.23–76.56%),
+  mean margin−2.82VP; all56 games natural with zero infrastructure failures.
+  Both primary results are inconclusive; the D4 gate is not satisfied.
+  Seed44/8 completed31W/0D/25L,55.36% (paired95% interval29.69–81.02%),
+  mean margin+0.27VP; all56 games natural. Seed55/8 completed28W/2D/26L,
+  51.79% (paired95% interval26.12–77.45%), margin−2.25VP. All224 scheduled games
+  completed naturally, all112 pairs complete, zero invalid actions/duplicates/
+  tripwires/infrastructure failures. Each report passed independent identity,
+  content-hash, settings and result review. All four intervals include50%.
+  D4 remains gated: stronger search teachers have not been established. The
+  recovery queue and its watchdog exited normally before the deadline. Exact
+  per-arena compute is not stored in report metadata; do not invent timings.
+  Outputs: `teacher/seed{44,55}-search{32,8}-vs-policy-hour-attempt1/`.
+
+## Next diagnostic after the inconclusive D3 gate
+
+Posthoc arena trace analysis finds predominantly negative value predictions and
+on-policy value MSE worse than a constant zero estimate. Count identical
+candidate/baseline predictions once and average within games before averaging
+games. These mixed MCTS-versus-policy outcomes differ from the training self-play
+distribution; the finding is a localization hypothesis, not a causal conclusion.
+
+Reproduction: `bash artifacts/az/end-to-end-20261107/value-diagnosis/run.sh`.
+This verifies report content hashes and emits per-report JSON; saved output is
+`value-diagnosis/summary.json`. Each row below averages within each game first:
+
+| Seed/search | Mean value | Observed WDL mean | Value MSE | Zero MSE |
+| --- | ---: | ---: | ---: | ---: |
+|44/32|−0.1034|+0.0367|1.00352|0.98214|
+|55/32|−0.2158|+0.0348|1.02941|0.98214|
+|44/8|−0.1063|+0.0315|1.02845|1.00000|
+|55/8|−0.2106|+0.0505|1.01233|0.96429|
+
+Predictions are negative in87.8–99.6% of decisions under game-equal weighting.
+No position-level significance is claimed. Full JSON includes phase, ownership
+transition and position-weighted results; Brier is value MSE divided by4.
+
+Prepare a diagnostic learned-value ablation in the arena CLI, with explicit
+agent identity labels and unchanged checkpoint hashes. Before any future run,
+freeze normal32 versus zero-learned-value32 for both existing seed checkpoints,
+all28 paired development setups,56games/seed, same priors/terminal WDL/ties,
+MPS FP32/thread1/eight concurrent games. This is a comparison of search
+configurations using identical weights, not training or checkpoint adoption.
+Use existing paired intervals, separate seeds and full natural-completion
+checks; never reinterpret an inconclusive result as equivalence. No such arena
+is launched within the remaining one-hour window unless both complete runs can
+finish before the deadline. Candidate-zero-value utility is the fixed direction
+of the comparison. If zeroing helps reliably, investigate calibration/ownership
+conditioning before retaining a change; if inconclusive, quantify uncertainty
+and avoid changing the joint objective or replay sampling.
+- Handoff: tooling and initial protocol are committed locally as `47b6993`;
+  subsequent plan refinements/results are uncommitted. Nothing from this turn
+  has been pushed. No production model/learner/rules changes or new weights.
