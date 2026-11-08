@@ -1,10 +1,11 @@
 # End-to-end learning debug plan — 2026-11-07
 
-**Status: resumed for one hour at the user's explicit request.** Authorized window:
-November7 15:09:37–16:09:37 PST (23:09:37–00:09:37 UTC). D0–D2 remain complete;
-D3 resumes in new attempt directories, preserving the interrupted comparison.
-Stop experiment processes and pause follow-up at the deadline. Do not extend
-the work window automatically. Preserve all completed and interrupted evidence.
+**Status: authorized one-hour window finished; further work stopped.** Window:
+November7 15:09:37–16:09:37 PST (23:09:37–00:09:37 UTC). D0–D3 measurements
+are complete; D3 did not establish stronger search teachers, so D4/D5 remain
+blocked. All experiment processes exited before the deadline and absence was
+verified afterward. The follow-up automation is deleted. Preserve all evidence;
+the next value-ablation experiment requires renewed authorization.
 
 ## Objective and interpretation
 
@@ -292,7 +293,12 @@ remained nonzero, and both checkpoint hashes matched. Report source is
 `0bc4167c172c914dbeb4609aa6bc60100f569480`, output `value-zero-integration-only/`.
 This verifies the intervention plumbing only. No full value-ablation strength
 comparison, training run or checkpoint adoption was launched. All GPU jobs have
-finished; follow-up remains limited to the original one-hour deadline.
-- Handoff: tooling and initial protocol are committed locally as `47b6993`;
-  subsequent plan refinements/results are uncommitted. Nothing from this turn
-  has been pushed. No production model/learner/rules changes or new weights.
+finished. The authorized work window has ended.
+
+Handoff: initial tooling is committed locally as `47b6993`; completed results,
+reviewed value-ablation tooling and integration verification are in `0bc4167`
+and `f0a9f77`, followed by this final status update. Nothing has been pushed.
+No production model/learner/rules changes or new weights were adopted. Next:
+after authorization, freeze a new manifest and execute the two normal32 versus
+zero-value32 comparisons described above in new output directories; do not rerun
+D3, pool the interrupted attempt, or start D4 before its gate is satisfied.
