@@ -281,6 +281,18 @@ finish before the deadline. Candidate-zero-value utility is the fixed direction
 of the comparison. If zeroing helps reliably, investigate calibration/ownership
 conditioning before retaining a change; if inconclusive, quantify uncertainty
 and avoid changing the joint objective or replay sampling.
+
+Diagnostic tooling is implemented in local commit `0bc4167`: `az_eval` accepts
+`--candidate-zero-value` / `--baseline-zero-value` for MCTS only. The report's
+evaluator ID adds `/zero-learned-value`, while the actual checkpoint hash remains
+unchanged. Unit tests passed through Bazel (2.3s) and adversarial review passed.
+An integration-only one-simulation development pair completed two natural games
+with zero failures; all wrapped predictions were exactly0, normal predictions
+remained nonzero, and both checkpoint hashes matched. Report source is
+`0bc4167c172c914dbeb4609aa6bc60100f569480`, output `value-zero-integration-only/`.
+This verifies the intervention plumbing only. No full value-ablation strength
+comparison, training run or checkpoint adoption was launched. All GPU jobs have
+finished; follow-up remains limited to the original one-hour deadline.
 - Handoff: tooling and initial protocol are committed locally as `47b6993`;
   subsequent plan refinements/results are uncommitted. Nothing from this turn
   has been pushed. No production model/learner/rules changes or new weights.
