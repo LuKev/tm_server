@@ -1,6 +1,48 @@
 # End-to-end learning debug plan — 2026-11-07
 
-**Status: authorized one-hour window finished; further work stopped.** Window:
+**Current status: November8 value-ablation window completed; work stopped.**
+Authorized22:01:07–23:01:07 UTC (14:01:07–15:01:07 PST). Both comparisons
+finished before the deadline; no experiment processes remain. Follow-up deleted.
+Frozen protocol: `artifacts/az/value-ablation-20261108/manifest.json`;
+queue `run.sh`, empirical verifier `verify.sh` in that directory. Two seeds,
+candidate zero-value32 versus normal32,28 pairs each,112 scheduled games.
+No training or adoption. User now prefers fewer adversarial reviews: use
+formal/invariant and empirical checks where appropriate, with targeted review
+only when evidence or ambiguity warrants it. This supersedes routine review
+requirements elsewhere in this historical plan.
+
+November8 value-ablation results: seed44 completed56 natural games/28 pairs,
+zero-value candidate26W/0D/30L,46.43% (existing paired95% interval20.76–72.09%),
+mean VP margin−0.73. Automated `verify.sh 44` passed report SHA, model/checkpoint
+identity, both32-simulation budgets, all completion/failure checks, and every
+candidate prediction exactly zero. The result is inconclusive; it does not
+support a claim that disabling learned values helps. Seed55 completed32W/1D/23L,
+58.04% (paired95% interval32.37–83.70%), margin+3.68VP. Both56-game reports
+passed the full automated verifier, including exact zero candidate predictions,
+correct checkpoint/content hashes and no integrity failures. All112 games and56
+pairs completed naturally. No training/adoption or routine adversarial review.
+
+The direction differs between seeds and both intervals include50%. There is no
+replicated evidence for adopting zero-value search; neither equivalence nor harm
+is established. Poor observed value calibration remains a hypothesis, but this
+intervention has not demonstrated a reliable strength remedy. Keep learned values
+and the joint loss unchanged. D4/D5 remain gated.
+
+Report publication times (filesystem metadata, not per-arena compute telemetry):
+seed44 22:19:25UTC,seed55 22:55:04UTC. The scheduled queue published both reports
+within about54minutes of the authorized start. This is not an equal-compute
+comparison or a device utilization measurement. Source remained `dd579bf` with
+no server changes. Results preserved under the frozen artifact root above.
+
+Recommended next diagnostic, requiring renewed authorization: bounded exact
+late-game checks on archived real TM states, keeping oracle outputs out of
+training. Report solved versus node-budget-exhausted positions explicitly;
+compare actual winning-action sets, MCTS rankings and learned values at matched
+states. This can test whether search extracts genuine decision improvement where
+ground truth is available, without relying only on broad low-precision arenas.
+Do not replace this recommendation with another unregistered training sweep.
+
+Previous authorized one-hour window finished; further work stopped then. Window:
 November7 15:09:37–16:09:37 PST (23:09:37–00:09:37 UTC). D0–D3 measurements
 are complete; D3 did not establish stronger search teachers, so D4/D5 remain
 blocked. All experiment processes exited before the deadline and absence was
