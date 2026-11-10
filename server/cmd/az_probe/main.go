@@ -384,7 +384,13 @@ func run() error {
 	epsilon := flag.Float64("dirichlet-epsilon", 0, "root noise weight for MCTS only, in [0,1]; policy-only always uses raw priors")
 	concentration := flag.Float64("dirichlet-concentration", 10, "positive total root Dirichlet concentration")
 	transportOnly := flag.Bool("transport-only", false, "compare raw evaluator outputs across batching/action order; skip all search and child evaluations")
+	exact := flag.Bool("exact-endgame", false, "bounded exact minimax diagnostic; unknown cutoffs never become draws")
+	nodeLimit := flag.Int("node-budget", 10000, "exact solver node budget per root")
+	depthLimit := flag.Int("depth-budget", 128, "exact solver depth budget")
 	flag.Parse()
+	if *exact && (*transportOnly || *nodeLimit < 1 || *nodeLimit > 100000 || *depthLimit < 1 || *depthLimit > 256) {
+		return fmt.Errorf("invalid exact diagnostic options")
+	}
 	if err := validateNoise(*epsilon, *concentration); err != nil {
 		return err
 	}
@@ -433,7 +439,15 @@ func run() error {
 		return publish(*output, map[string]any{"format_version": 1, "purpose": "archived self-play evaluator transport diagnostic; no search or training", "engine_commit": *commit, "trajectory_sha256": ref.SHA256, "trajectory_manifest": t.Manifest, "model_source": source, "checkpoint": evaluator.Metadata(), "transport": transport})
 	}
 	views := []positionView{}
+	exactViews := map[int]exactResult{}
 	for _, ply := range plies {
+		if *exact {
+			solved, err := solveExact(ctx, positions[ply], *nodeLimit, *depthLimit)
+			if err != nil {
+				return err
+			}
+			exactViews[ply] = solved
+		}
 		config := az.SearchConfig{Seed: *seed + int64(ply), DirichletEpsilon: *epsilon, DirichletTotalConcentration: *concentration}
 		view, err := probe(ctx, evaluator, positions[ply], t.Steps[ply], ply, config, budgets)
 		if err != nil {
@@ -445,7 +459,7 @@ func run() error {
 	if *randomSeed != "" {
 		source = map[string]any{"kind": "random_initialization", "model_seed": options.Seed}
 	}
-	return publish(*output, map[string]any{"format_version": 1, "purpose": "archived self-play search diagnostic; not strength evidence", "engine_commit": *commit, "trajectory_sha256": ref.SHA256, "trajectory_manifest": t.Manifest, "model_source": source, "checkpoint": evaluator.Metadata(), "c_puct": 1.5, "root_noise_epsilon": *epsilon, "root_noise_total_concentration": *concentration, "policy_only_uses_raw_priors": true, "selection_temperature": 0, "search_seed_base": *seed, "search_seed_rule": "diagnostic seed base + ply; not archived self-play RNG replay", "positions": views})
+	return publish(*output, map[string]any{"format_version": 1, "purpose": "archived self-play search diagnostic; not strength evidence", "engine_commit": *commit, "trajectory_sha256": ref.SHA256, "trajectory_manifest": t.Manifest, "model_source": source, "checkpoint": evaluator.Metadata(), "c_puct": 1.5, "root_noise_epsilon": *epsilon, "root_noise_total_concentration": *concentration, "policy_only_uses_raw_priors": true, "selection_temperature": 0, "search_seed_base": *seed, "search_seed_rule": "diagnostic seed base + ply; not archived self-play RNG replay", "positions": views, "exact": exactViews, "exact_node_budget": *nodeLimit, "exact_depth_budget": *depthLimit})
 }
 
 func main() {
