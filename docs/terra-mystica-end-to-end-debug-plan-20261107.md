@@ -1,5 +1,54 @@
 # End-to-end learning debug plan — 2026-11-07
 
+November10: user authorized one hour of exact endgame checks,08:48:46–09:48:46UTC
+(00:48:46–01:48:46PST). Active protocol/output:
+`artifacts/az/exact-endgame-20261110/manifest.json`. Solver/tests in46965ad;
+Bazel tests passed7.3s. Fixed32 roots from eight archived D1 games, offsets1/3/5/8
+decisions before terminal;10k node/128 depth limits. Cutoffs and cycles remain
+unknown, only fully solved subtrees cached. Use exact action WDL to compare
+policy and normal/zero-value search8/32/128, reporting tied/all-equivalent roots
+separately. No training/adoption. Stop and delete follow-up by the hard deadline.
+
+First pass complete:21/32 roots solved,11 budget-exhausted. Twenty solved roots
+had identical WDL for every legal action; only one distinguished better/worse
+actions. Every tested policy/search mode selected an optimal action on the21
+solved roots, so this is predominantly a mechanics check, not a strength result.
+Automated verifier passed source/checkpoint/shard identities, budget/visit/action
+alignment, cutoff status and all eight last-decision outcomes against archives.
+
+Adaptive follow-up declared after first-pass results: retry all11 unknown roots,
+and only those roots, with30k nodes and unchanged128-depth limit/checkpoint/search
+configuration. Preserve original reports; new `expanded-*.json` reports are paired
+retries, never independent samples. Same original hard deadline applies. Report
+unpublished/interrupted expansions explicitly; never silently omit hard roots.
+Queue `expand-unknown.sh`, result analysis `analyze.jq`, invariant checks `verify.sh`
+are under the same artifact root. No source modification while experiments run.
+
+November10 completion: both passes finished before the deadline; processes
+exited and follow-up was deleted. Final deduplicated cohort:22/32 solved and10
+unknown after30k nodes. Seed44 solved12/16; seed55 solved10/16. Only one solved
+root distinguished actions by WDL; the other21 were all-action ties. Every
+policy-only, normal8/32/128 and zero-value8/32/128 selection was WDL-optimal on
+the22 solved roots. This does not establish playing strength or a broadly
+correct ranking function: almost all solved cases lacked a meaningful choice.
+
+The informative root (seed55,hash `c6fff28d47ecd5e0c5bc1adb128bc2a6`,ply50,
+33legal actions) had exact value+1 and network root value−0.2342481. Despite
+that error, all tested modes chose a winning action. Thus numerical value error
+alone does not imply incorrect move ranking in this example.
+
+Reproduction: `bash artifacts/az/exact-endgame-20261110/summarize.sh` performs
+provenance/budget/action/cutoff checks and eight exact archived terminal-outcome
+checks, then combines each state/checkpoint once. All checks passed. No rule,
+backup or action-selection defect was detected by these bounded checks. Ten
+hard roots remain unknown, not draws or excluded cases. No training/adoption.
+
+Next justified engineering step: improve exact-solver proof efficiency using
+sound WDL-extremum pruning or tested alpha-beta bounds, then revisit the same
+unknown roots to gain informative coverage. Do not spend another arena sweep
+or claim this mostly tied endgame sample explains weak opening play. A future
+run requires renewed authorization; preserve all initial and expanded reports.
+
 **Current status: November8 value-ablation window completed; work stopped.**
 Authorized22:01:07–23:01:07 UTC (14:01:07–15:01:07 PST). Both comparisons
 finished before the deadline; no experiment processes remain. Follow-up deleted.
