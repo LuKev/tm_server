@@ -18,14 +18,25 @@ if "$transfer" replay "$parent" "$id" 222 2 2 "$root/a.native"; then
     exit 1
 fi
 sha() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' <<<"$1"; }
-args=(fit "$parent" "$id" 317 318 1 2 2 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 221 "$(sha "$b")" "$root/b.native")
+args=(fit "$parent" "$id" 317 318 1 2 2 0.0001,0.003 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 221 "$(sha "$b")" "$root/b.native")
 fit=$("$transfer" "${args[@]}")
 [[ "$fit" == "$("$transfer" "${args[@]}")" ]]
 grep -q '"training_games":\[[0-3], [0-3], [0-3]\],"validation_games":\[[0-3]\]' <<<"$fit"
-grep -Eq '"exposure":1,"updates":[1-9][0-9]*.*"exposure":4,"updates":[1-9][0-9]*' <<<"$fit"
-weight_id=$(checkpoint_sha "$root/fit/exposure-1.native")
-"$native" arena "$root/fit/exposure-1.native" "$parent" --seed 38 --pairs 1 --simulations 2 | grep -q "candidate=$weight_id baseline=$id .*natural_games=2"
-if "$transfer" fit "$parent" "$id" 317 318 1 2 2 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 220 "$(sha "$a")" "$root/a.native"; then
+grep -Eq '"learning_rate":0\.0001,"updates":([1-9][0-9]*).*"learning_rate":0\.003,"updates":\1,' <<<"$fit"
+weight_id=$(checkpoint_sha "$root/fit/lr-0.003.native")
+[[ "$weight_id" != "$(checkpoint_sha "$root/fit/lr-0.0001.native")" ]]
+"$native" arena "$root/fit/lr-0.003.native" "$parent" --seed 38 --pairs 1 --simulations 2 | grep -q "candidate=$weight_id baseline=$id .*natural_games=2"
+if "$transfer" fit "$parent" "$id" 317 318 1 2 2 0.003 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 220 "$(sha "$a")" "$root/a.native"; then
     echo 'duplicated replay shard was accepted' >&2
+    exit 1
+fi
+for rates in '0.003,3e-3' NaN 0 -0.01; do
+    if "$transfer" fit "$parent" "$id" 317 318 1 2 2 "$rates" "$root/fit" "${args[@]:10}"; then
+        echo "invalid learning rate list accepted: $rates" >&2
+        exit 1
+    fi
+done
+if "$transfer" fit "$parent" "$id" 317 319 1 2 2 0.003 "$root/fit" "${args[@]:10}"; then
+    echo 'wrong saved minibatch seed was accepted' >&2
     exit 1
 fi

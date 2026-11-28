@@ -11,7 +11,8 @@ No native checkpoint has been promoted.
 | `tm-native-pilot-20261127-seed-55.tar.gz` | Same contents, independent lineage | `acdce10b99180e3f5a4c9d763ff34021ed5bbe404741e50cb43938fd8e504d7f` |
 | `tm-native-transfer-20261127.tar.gz` | Diagnostic children, replay, manifests, runtimes and arena/fit evidence | `fecd3379401d3a31f81ca8ade6ccf432a09ea25702aef18007334d97886a0775` |
 
-All six Drive parts matched their local SHA-256 on download.
+All six Drive parts matched their local SHA-256 on download. Both restored
+pilot runs verified through cycle 4 (128 natural games and 400 updates each).
 
 Download both `.part-aa` and `.part-ab` for the named archive. In a new
 restore directory, join in that order, check the SHA-256 above, and extract:

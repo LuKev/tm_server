@@ -36,8 +36,8 @@ fn metrics(f: FoldMetrics) -> String {
 
 fn arm(a: FitArm) -> String {
     format!(
-        r#"{{"exposure":{},"updates":{},"sha256":"{}","training":{},"validation":{}}}"#,
-        a.exposure,
+        r#"{{"learning_rate":{},"updates":{},"sha256":"{}","training":{},"validation":{}}}"#,
+        a.learning_rate,
         a.updates,
         hex(a.digest),
         metrics(a.train),
@@ -75,8 +75,9 @@ fn replay(args: &[String]) -> Result<(), String> {
 }
 
 fn fit(args: &[String]) -> Result<(), String> {
-    let [parent, sha, split, sample, validation, games, sims, output, entries @ ..] = args else {
-        return Err("expected fit PARENT SHA SPLIT_SEED SAMPLE_SEED VALIDATION_GAMES GAMES_PER_SHARD SIMS OUTPUT_DIR [SEED SHA SHARD]...".into());
+    let [parent, sha, split, sample, validation, games, sims, rates, output, entries @ ..] = args
+    else {
+        return Err("expected fit PARENT SHA SPLIT_SEED SAMPLE_SEED VALIDATION_GAMES GAMES_PER_SHARD SIMS LR[,LR...] OUTPUT_DIR [SEED SHA SHARD]...".into());
     };
     if entries.is_empty() || !entries.len().is_multiple_of(3) {
         return Err("fit requires one or more SEED SHA SHARD triples".into());
@@ -90,6 +91,13 @@ fn fit(args: &[String]) -> Result<(), String> {
         split_seed: number(split)?,
         sample_seed: number(sample)?,
         validation_games: number(validation)?,
+        learning_rates: rates
+            .split(',')
+            .map(|r| {
+                r.parse::<f32>()
+                    .map_err(|_| format!("invalid learning rate: {r}"))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
     };
     let shards = entries
         .chunks_exact(3)
@@ -108,11 +116,11 @@ fn fit(args: &[String]) -> Result<(), String> {
         &config,
         Path::new(output),
     )?;
-    let [one, four] = r.arms;
+    let arms = r.arms.into_iter().map(arm).collect::<Vec<_>>().join(",");
     println!(
         concat!(
             r#"{{"parent":"{}","dataset":"{}","training_games":{:?},"validation_games":{:?},"#,
-            r#""overlapping_validation_positions":{},"parent_training":{},"parent_validation":{},"arms":[{},{}]}}"#
+            r#""overlapping_validation_positions":{},"parent_training":{},"parent_validation":{},"arms":[{}]}}"#
         ),
         hex(parent_id),
         hex(r.dataset),
@@ -121,8 +129,7 @@ fn fit(args: &[String]) -> Result<(), String> {
         r.overlapping_validation_positions,
         metrics(r.parent_train),
         metrics(r.parent_validation),
-        arm(one),
-        arm(four)
+        arms
     );
     Ok(())
 }

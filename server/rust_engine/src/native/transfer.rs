@@ -20,7 +20,6 @@ use crate::{
 
 const MAX_PLIES: u32 = 1024;
 const BATCH: usize = 32;
-const EXPOSURES: [usize; 2] = [1, 4];
 
 #[derive(Clone, Copy, Debug)]
 pub struct ReplayBudget {
@@ -115,6 +114,7 @@ pub struct FitConfig {
     pub split_seed: u64,
     pub sample_seed: u64,
     pub validation_games: usize,
+    pub learning_rates: Vec<f32>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -126,7 +126,7 @@ pub struct FoldMetrics {
 }
 
 pub struct FitArm {
-    pub exposure: usize,
+    pub learning_rate: f32,
     pub updates: usize,
     pub digest: [u8; 32],
     pub train: FoldMetrics,
@@ -140,7 +140,7 @@ pub struct FitReport {
     pub overlapping_validation_positions: usize,
     pub parent_train: FoldMetrics,
     pub parent_validation: FoldMetrics,
-    pub arms: [FitArm; 2],
+    pub arms: Vec<FitArm>,
 }
 
 fn metrics(net: &Network, rows: &[&Sample]) -> Result<FoldMetrics, String> {
@@ -198,16 +198,16 @@ struct FitTrial<'a> {
 }
 
 impl FitTrial<'_> {
-    fn one(&self, exposure: usize) -> Result<FitArm, String> {
-        let updates = (self.training.len() * exposure).div_ceil(BATCH);
-        let path = self.out.join(format!("exposure-{exposure}.native"));
+    fn one(&self, learning_rate: f32) -> Result<FitArm, String> {
+        let updates = self.training.len().div_ceil(BATCH);
+        let path = self.out.join(format!("lr-{learning_rate}.native"));
         let run = artifact::sha256(
             &[
-                &b"frozen-transfer-v1"[..],
+                &b"frozen-transfer-lr-v2"[..],
                 &self.parent_id,
                 &self.dataset,
                 &self.sample_seed.to_le_bytes(),
-                &(exposure as u64).to_le_bytes(),
+                &learning_rate.to_le_bytes(),
             ]
             .concat(),
         );
@@ -218,7 +218,7 @@ impl FitTrial<'_> {
                     self.parent.net.layout(),
                     self.parent.net.weights().to_vec(),
                 )?,
-                optimizer: Optimizer::new(0.0001, 0.9, 0.0001)?,
+                optimizer: Optimizer::new(learning_rate, 0.9, 0.0001)?,
                 cycle,
                 run,
                 parent: self.parent_id,
@@ -244,12 +244,12 @@ impl FitTrial<'_> {
                 child.optimizer.learning_rate,
                 child.optimizer.momentum,
                 child.optimizer.weight_decay,
-            ) != (0.0001, 0.9, 0.0001)
+            ) != (learning_rate, 0.9, 0.0001)
         {
             return Err("frozen-fit checkpoint identity mismatch".into());
         }
         Ok(FitArm {
-            exposure,
+            learning_rate,
             updates,
             digest,
             train: metrics(&child.net, self.training)?,
@@ -266,6 +266,16 @@ pub fn fit(
     output: &Path,
 ) -> Result<FitReport, String> {
     config.budget.check()?;
+    let mut rates = HashSet::new();
+    if config.learning_rates.is_empty()
+        || config.learning_rates.len() > 8
+        || config
+            .learning_rates
+            .iter()
+            .any(|&r| !r.is_finite() || r <= 0.0 || !rates.insert(r.to_bits()))
+    {
+        return Err("expected 1–8 distinct finite positive learning rates".into());
+    }
     let count = shards.len() * config.budget.games as usize;
     if shards.is_empty()
         || shards.len() > 8
@@ -327,7 +337,11 @@ pub fn fit(
         training: &training,
         validation: &validation,
     };
-    let arms = [trial.one(EXPOSURES[0])?, trial.one(EXPOSURES[1])?];
+    let arms = config
+        .learning_rates
+        .iter()
+        .map(|&rate| trial.one(rate))
+        .collect::<Result<Vec<_>, _>>()?;
     Ok(FitReport {
         dataset,
         training_games,
