@@ -1,6 +1,6 @@
 workspace(name = "tm_server")
 
-load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive")
+load("@bazel_tools//tools/build_defs/repo:http.bzl", "http_archive", "http_file")
 
 # Go rules
 http_archive(
@@ -75,3 +75,34 @@ gazelle_dependencies()
 # Load Go dependencies
 # gazelle:repository_macro deps.bzl%go_dependencies
 go_dependencies()
+
+http_archive(
+    name = "rules_rust",
+    integrity = "sha256-2GH766nwQzOgrmnkSO6D1pF/JC3bt/41xo/CEqarpUY=",
+    urls = ["https://github.com/bazelbuild/rules_rust/releases/download/0.64.0/rules_rust-0.64.0.tar.gz"],
+)
+
+load("@rules_rust//rust:repositories.bzl", "rules_rust_dependencies", "rust_register_toolchains")
+
+# Bazel 8.4's bundled rules_java requires the newer feature predicates.
+http_archive(
+    name = "bazel_features",
+    integrity = "sha256-pmACf1qH8TIkq1S43G4ZFpPFVPJpL8ykbo4p7n2rxDs=",
+    strip_prefix = "bazel_features-1.30.0",
+    urls = ["https://github.com/bazel-contrib/bazel_features/releases/download/v1.30.0/bazel_features-v1.30.0.tar.gz"],
+)
+
+rules_rust_dependencies()
+
+rust_register_toolchains(
+    edition = "2021",
+    extra_target_triples = [],
+    versions = ["1.94.1"],
+)
+
+http_file(
+    name = "tla2tools",
+    downloaded_file_path = "tla2tools.jar",
+    sha256 = "ae7a33bbe99e5a3783c28d826d20e0028fc87f5a8cc8f9520afab00eabbc0bb1",
+    urls = ["https://github.com/tlaplus/tlaplus/releases/download/v1.7.3/tla2tools.jar"],
+)

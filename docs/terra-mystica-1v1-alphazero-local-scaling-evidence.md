@@ -252,7 +252,8 @@ matchup set; choosing the least-bad tiny-replay arm would violate the gate.
 
 ## Reproduction shape
 
-The pilot was launched through `//:run_az_cycles` with the exact engine commit
+The pilot used the legacy Python target (then `//:run_az_cycles`, now
+`//:legacy_run_az_cycles`) with the exact engine commit
 derived by `git rev-parse HEAD`. Batch points used
 `//internal/az:az_model_benchmark` with `--checkpoint`, `--device mps`, and
 explicit `--mode`/`--optimizer sgd`. Actor points used

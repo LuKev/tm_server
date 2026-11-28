@@ -1,5 +1,9 @@
 # 1v1 Terra Mystica AlphaZero Plan
 
+Current runtime (2026-11-27): the [Rust cutover](terra-mystica-rust-migration.md)
+documents the offline base-game engine and the supported Bazel commands. The
+Go/Python implementation and MPS experiments described below are historical.
+
 Current status (2026-09-20): the [corrective implementation plan](terra-mystica-1v1-remediation-plan.md)
 supersedes the completion claims and experiment ordering below. The
 [first-principles review](terra-mystica-1v1-first-principles-review-20260919.md)
@@ -30,14 +34,16 @@ parallelism is warranted.
 ## 1. Objective
 
 Build a strong 1v1 Terra Mystica agent that learns from self-play and uses the
-authoritative Go rules engine for every simulated transition. The first target
+authoritative Rust game transitions for search and training. The first target
 is the base map, base factions, and the normal two-player setup. Expansion
 factions, alternate maps, UI play, and production deployment come only after
 the base engine learns reliably and passes correctness and strength gates.
 
 The design follows the core algorithm in Silver et al., [*Mastering Chess and
 Shogi by Self-Play with a General Reinforcement Learning
-Algorithm*](https://arxiv.org/abs/1712.01815):
+Algorithm*](../paper.pdf). The [Rust migration](terra-mystica-rust-migration.md)
+tracks the replacement of the Go and Python engine. The algorithm uses these
+steps.
 
 1. A single neural network evaluates a position as `(policy, value) = f_theta(s)`.
 2. PUCT Monte Carlo tree search uses that policy and value to produce an
@@ -478,7 +484,7 @@ rejected when their contents do not match the name. Evaluation format 5 records
 separate candidate and baseline simulation budgets, the bounded games per
 batch, and infrastructure failures, so a search curve changes one agent's
 compute without silently changing both sides or losing a failed attempt.
-`//:run_az_scaling_curves` produces large-model batch measurements and immutable
+`//:legacy_run_az_scaling_curves` produces historical large-model batch measurements and immutable
 paired arena reports for the default 1/8/32/128 candidate budgets against the
 same checkpoint at a fixed one-simulation budget. The production runner
 requires that checkpoint, verifies that its embedded shape matches the requested

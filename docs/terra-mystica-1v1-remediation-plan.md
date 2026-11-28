@@ -1,5 +1,14 @@
 # Trusted 1v1 Terra Mystica engine: implementation plan
 
+Runtime update (2026-11-27): the [Rust cutover](terra-mystica-rust-migration.md)
+is the current offline engine. Prior Go/PyTorch experiments below are
+historical. Their checkpoints cannot seed native runs, and their outcomes do
+not validate the new native feature representation or its playing strength.
+The [native teacher/transfer diagnostic](terra-mystica-native-alphazero-teacher-transfer.md)
+found replicated improvement from search over raw policy but no passing replay
+fit at the tested learning rate. Tune the learner on self-play at fixed
+capacity before scaling the model.
+
 Status: active corrective implementation, 2026-10-16. No milestone below is
 complete merely because an equivalent component exists in the current engine.
 This is the active corrective plan; it supersedes the earlier plan's completion

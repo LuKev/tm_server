@@ -1,0 +1,131 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "engine",
+    srcs = glob(["src/**/*.rs"]),
+    edition = "2021",
+    visibility = ["//visibility:public"],
+)
+
+rust_test(
+    name = "engine_test",
+    crate = ":engine",
+)
+
+rust_binary(
+    name = "tm_az_native",
+    srcs = ["bin/tm_az.rs"],
+    edition = "2021",
+    deps = [":engine"],
+    visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "tm_az_transfer",
+    srcs = ["bin/tm_az_transfer.rs"],
+    edition = "2021",
+    deps = [":engine"],
+)
+
+sh_test(
+    name = "transfer_smoke_test",
+    srcs = ["parity/transfer_smoke.sh"],
+    args = ["$(location :tm_az_native)", "$(location :tm_az_transfer)"],
+    data = [":tm_az_native", ":tm_az_transfer"],
+)
+
+sh_test(
+    name = "native_smoke_test",
+    srcs = ["parity/native_smoke.sh"],
+    args = ["$(location //:run_az_cycles)"],
+    data = ["//:run_az_cycles"],
+)
+
+sh_test(
+    name = "main_model_smoke_test",
+    srcs = ["parity/native_smoke.sh"],
+    args = ["$(location :tm_az_native)", "main"],
+    data = [":tm_az_native"],
+    size = "large",
+    tags = ["manual"],
+)
+
+sh_test(
+    name = "main_budget_acceptance_test",
+    srcs = ["parity/native_smoke.sh"],
+    args = ["$(location :tm_az_native)", "budget32"],
+    data = [":tm_az_native"],
+    size = "large",
+    tags = ["manual"],
+)
+
+rust_binary(
+    name = "search_parity_fixture",
+    srcs = ["parity/search_fixture.rs"],
+    edition = "2021",
+    testonly = True,
+    deps = [":engine"],
+    visibility = ["//cmd/az_probe:__pkg__"],
+)
+
+rust_binary(
+    name = "network_parity_fixture",
+    srcs = ["parity/network_fixture.rs"],
+    edition = "2021",
+    testonly = True,
+    deps = [":engine"],
+    visibility = ["//internal/az:__pkg__"],
+)
+
+sh_test(
+    name = "formal_test",
+    srcs = ["formal/check.sh"],
+    args = [
+        "$(JAVA)",
+        "$(location @tla2tools//file)",
+        "$(location formal/SearchContracts.tla)",
+        "$(location formal/SearchContracts.cfg)",
+        "$(location formal/PowerContract.tla)",
+        "$(location formal/PowerContract.cfg)",
+        "$(location formal/ReplayContract.tla)",
+        "$(location formal/ReplayContract.cfg)",
+        "$(location formal/CultContract.tla)",
+        "$(location formal/CultContract.cfg)",
+        "$(location formal/SetupContract.tla)",
+        "$(location formal/SetupContract.cfg)",
+        "$(location formal/RoundContract.tla)",
+        "$(location formal/RoundContract.cfg)",
+        "$(location formal/Construction.tla)",
+        "$(location formal/Construction.cfg)",
+        "$(location formal/Construction.tla)",
+        "$(location formal/Construction.bad.cfg)",
+        "$(location formal/Checkpoint.tla)",
+        "$(location formal/Checkpoint.cfg)",
+        "$(location formal/CultSlots.tla)",
+        "$(location formal/CultSlots.cfg)",
+    ],
+    data = [
+        "formal/SearchContracts.tla",
+        "formal/SearchContracts.cfg",
+        "formal/PowerContract.tla",
+        "formal/PowerContract.cfg",
+        "formal/ReplayContract.tla",
+        "formal/ReplayContract.cfg",
+        "formal/CultContract.tla",
+        "formal/CultContract.cfg",
+        "formal/SetupContract.tla",
+        "formal/SetupContract.cfg",
+        "formal/RoundContract.tla",
+        "formal/RoundContract.cfg",
+        "formal/Construction.tla",
+        "formal/Construction.cfg",
+        "formal/Construction.bad.cfg",
+        "formal/Checkpoint.tla",
+        "formal/Checkpoint.cfg",
+        "formal/CultSlots.tla",
+        "formal/CultSlots.cfg",
+        "@tla2tools//file",
+        "@bazel_tools//tools/jdk:current_java_runtime",
+    ],
+    toolchains = ["@bazel_tools//tools/jdk:current_java_runtime"],
+)

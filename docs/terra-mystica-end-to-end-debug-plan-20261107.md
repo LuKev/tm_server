@@ -1,5 +1,11 @@
 # End-to-end learning debug plan — 2026-11-07
 
+Runtime update (2026-11-27): the results and commands below refer to the
+historical Go/PyTorch lineage. Use the [Rust engine](terra-mystica-rust-migration.md)
+and its `verify`, `arena`, and `probe` commands for new diagnostics. Rebuild
+evidence from pure self-play in the new feature schema; carry forward the
+diagnostic logic, not the legacy checkpoints or any strength claim.
+
 November10: user authorized one hour of exact endgame checks,08:48:46–09:48:46UTC
 (00:48:46–01:48:46PST). Active protocol/output:
 `artifacts/az/exact-endgame-20261110/manifest.json`. Solver/tests in46965ad;

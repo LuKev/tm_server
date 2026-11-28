@@ -14,8 +14,16 @@ gazelle(
     command = "update-repos",
 )
 
-py_binary(
+alias(
     name = "run_az_cycles",
+    actual = "//rust_engine:tm_az_native",
+    visibility = ["//visibility:public"],
+)
+
+# Historical Go/PyTorch experiment reproduction only. New runs use the Rust
+# alias above, and cannot consume these artifacts.
+py_binary(
+    name = "legacy_run_az_cycles",
     srcs = ["tools/run_az_cycles.py"],
     main = "tools/run_az_cycles.py",
     legacy_create_init = 0,
@@ -32,7 +40,7 @@ py_test(
 )
 
 sh_binary(
-    name = "run_az_scaling_curves",
+    name = "legacy_run_az_scaling_curves",
     srcs = ["tools/run_az_scaling_curves.sh"],
     visibility = ["//visibility:public"],
 )
@@ -72,18 +80,23 @@ sh_binary(
     srcs = ["tools/tm_router_dependencies.sh"],
 )
 
-sh_test(
+test_suite(
     name = "az_loop_smoke_test",
+    tests = ["//rust_engine:native_smoke_test"],
+)
+
+sh_test(
+    name = "az_legacy_loop_smoke_test",
     srcs = ["tools/az_loop_smoke_test.sh"],
     args = [
-        "$(location :run_az_cycles)",
+        "$(location :legacy_run_az_cycles)",
         "$(location //cmd/az_selfplay:az_selfplay)",
         "$(location //internal/az:az_inference)",
         "$(location //internal/az:az_learner)",
         "$(location //cmd/az_eval:az_eval)",
     ],
     data = [
-        ":run_az_cycles",
+        ":legacy_run_az_cycles",
         "//cmd/az_eval:az_eval",
         "//cmd/az_selfplay:az_selfplay",
         "//internal/az:az_inference",
@@ -97,13 +110,13 @@ sh_test(
     name = "az_scaling_curves_smoke_test",
     srcs = ["tools/az_scaling_curves_smoke_test.sh"],
     args = [
-        "$(location :run_az_scaling_curves)",
+        "$(location :legacy_run_az_scaling_curves)",
         "$(location //internal/az:az_model_benchmark)",
         "$(location //cmd/az_eval:az_eval)",
         "$(location //internal/az:az_inference)",
     ],
     data = [
-        ":run_az_scaling_curves",
+        ":legacy_run_az_scaling_curves",
         "//cmd/az_eval:az_eval",
         "//internal/az:az_inference",
         "//internal/az:az_model_benchmark",
@@ -119,14 +132,14 @@ py_test(
     srcs = ["tools/az_real_recovery_test.py"],
     main = "tools/az_real_recovery_test.py",
     args = [
-        "$(location :run_az_cycles)",
+        "$(location :legacy_run_az_cycles)",
         "$(location //cmd/az_selfplay:az_selfplay)",
         "$(location //internal/az:az_inference)",
         "$(location //internal/az:az_learner)",
         "$(location //cmd/az_eval:az_eval)",
     ],
     data = [
-        ":run_az_cycles",
+        ":legacy_run_az_cycles",
         "//cmd/az_eval:az_eval",
         "//cmd/az_selfplay:az_selfplay",
         "//internal/az:az_inference",

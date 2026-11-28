@@ -223,6 +223,17 @@ py_test(
 )
 
 py_test(
+    name = "rust_network_parity_test",
+    srcs = ["python/rust_network_test.py"],
+    args = ["$(location //cmd/az_fixture:az_fixture)", "$(location //rust_engine:network_parity_fixture)"],
+    data = ["//cmd/az_fixture:az_fixture", "//rust_engine:network_parity_fixture"],
+    legacy_create_init = 0,
+    main = "python/rust_network_test.py",
+    deps = [":python_core"],
+    size = "small",
+)
+
+py_test(
     name = "python_legal_trace_test",
     srcs = ["python/legal_trace_test.py"],
     args = ["$(location //cmd/az_fixture:az_fixture)"],

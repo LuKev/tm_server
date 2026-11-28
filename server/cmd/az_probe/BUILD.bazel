@@ -16,7 +16,8 @@ go_binary(
 
 go_test(
     name = "az_probe_test",
-    srcs = ["main_test.go", "exact_test.go"],
+    srcs = ["main_test.go", "exact_test.go", "rust_parity_test.go"],
+    data = ["//rust_engine:search_parity_fixture"],
     embed = [":az_probe_lib"],
-    deps = ["//internal/az", "//internal/models"],
+    deps = ["//internal/az", "//internal/game", "//internal/game/board", "//internal/game/factions", "//internal/models"],
 )

@@ -1,0 +1,622 @@
+use super::Game;
+use crate::board::Hex;
+use crate::cult::{Track, TRACKS};
+use crate::economy::Building;
+use crate::leech::{resolve, Offer, Reaction, Response};
+use crate::rounds::{Phase, ScoringAction};
+use crate::setup::Faction;
+use crate::Player;
+use std::collections::BTreeSet;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum TownTile {
+    Coins = 0,
+    Power = 1,
+    Workers = 2,
+    Cult = 4,
+    Priest = 5,
+}
+
+impl TownTile {
+    pub const ALL: [Self; 5] = [
+        Self::Coins,
+        Self::Power,
+        Self::Workers,
+        Self::Cult,
+        Self::Priest,
+    ];
+    fn points(self) -> i32 {
+        [5, 6, 7, 0, 8, 9][self as usize]
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RewardAction {
+    Leech(Response),
+    Favor(u8),
+    Ordination(u8),
+    Cultists(Track),
+    Town { at: Hex, tile: TownTile },
+    TownCultTop(u8),
+    HalflingSpade { at: Hex, terrain: u8 },
+    HalflingDwelling(Hex),
+    HalflingSkip,
+    CultSpade { at: Hex, terrain: u8 },
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Town {
+    buildings: BTreeSet<Hex>,
+    river: Option<Hex>,
+}
+
+impl Town {
+    fn anchor(&self) -> Hex {
+        self.river
+            .unwrap_or_else(|| *self.buildings.iter().min_by_key(|h| (h.1, h.0)).unwrap())
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct HalflingSpades {
+    left: u8,
+    targets: BTreeSet<Hex>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(super) struct Obligations {
+    pub(super) leech: Option<Offer>,
+    pub(super) favor: u8,
+    pub(super) ordination: bool,
+    cultist: bool,
+    halflings: Option<HalflingSpades>,
+    top: Option<(u8, u32)>,
+    towns: Vec<Town>,
+}
+
+impl Obligations {
+    pub(super) fn encode(&self, out: &mut Vec<u8>) {
+        use super::identity::hex;
+        out.extend([
+            self.favor,
+            u8::from(self.ordination),
+            u8::from(self.cultist),
+        ]);
+        if let Some(offer) = self.leech {
+            out.extend([1, offer.from as u8]);
+            hex(out, offer.source);
+            out.extend(offer.amount().to_le_bytes());
+        } else {
+            out.push(0);
+        }
+        if let Some((candidates, count)) = self.top {
+            out.extend([1, candidates]);
+            out.extend(count.to_le_bytes());
+        } else {
+            out.push(0);
+        }
+        if let Some(spades) = &self.halflings {
+            out.extend([1, spades.left, spades.targets.len() as u8]);
+            for &h in &spades.targets {
+                hex(out, h);
+            }
+        } else {
+            out.push(0);
+        }
+        out.push(self.towns.len() as u8);
+        for town in &self.towns {
+            // Persistent obligations contain land towns only. Optional Mermaid
+            // river choices are derived from the board and not stored here.
+            debug_assert!(town.river.is_none());
+            out.push(town.buildings.len() as u8);
+            for &h in &town.buildings {
+                hex(out, h);
+            }
+        }
+    }
+
+    pub(super) fn blocking(&self) -> bool {
+        self.leech.is_some()
+            || self.favor > 0
+            || self.ordination
+            || self.cultist
+            || self.halflings.is_some()
+            || self.top.is_some()
+            || !self.towns.is_empty()
+    }
+}
+
+impl Game {
+    pub(super) fn fill_reward_features(
+        &self,
+        observer: Player,
+        spatial: &mut [f32],
+        global: &mut [f32; crate::features::GLOBALS],
+    ) {
+        use crate::features::{mark, role};
+        let pending = &self.obligations;
+        global[256] = f32::from(pending.favor) / 2.0;
+        global[257] = f32::from(u8::from(pending.ordination));
+        global[258] = f32::from(u8::from(pending.cultist));
+        if let Some(offer) = pending.leech {
+            global[259] = offer.amount() as f32 / 12.0;
+            global[260 + role(offer.from, observer)] = 1.0;
+            mark(spatial, 42, offer.source);
+        }
+        if let Some((mask, count)) = pending.top {
+            global[262] = 1.0;
+            global[263] = count as f32 / 4.0;
+            for i in 0..4 {
+                global[264 + i] = f32::from(u8::from(mask & (1 << i) != 0));
+            }
+        }
+        if let Some(spades) = &pending.halflings {
+            global[268] = 1.0;
+            global[269] = f32::from(spades.left) / 3.0;
+            for &h in &spades.targets {
+                mark(spatial, 41, h);
+            }
+        }
+        for (i, town) in pending.towns.iter().enumerate() {
+            assert!(i < 5, "base town obligation bound");
+            for &h in &town.buildings {
+                mark(spatial, 34 + i, h);
+            }
+        }
+        for p in Player::ALL {
+            let delayed = self.delayed_towns(p);
+            global[270 + role(p, observer)] = delayed.len() as f32 / 5.0;
+            for town in delayed {
+                let plane = 39 + role(p, observer);
+                mark(spatial, plane, town.anchor());
+                for h in town.buildings {
+                    mark(spatial, plane, h);
+                }
+            }
+        }
+    }
+
+    pub(super) fn open_halfling_spades(&mut self) {
+        self.obligations.halflings = Some(HalflingSpades {
+            left: 3,
+            targets: BTreeSet::new(),
+        });
+    }
+
+    fn favor_available(&self, seat: Player, id: u8) -> bool {
+        let i = id as usize;
+        i < 12 && !self.favors[seat.index()][i] && (i >= 4 || !self.favors[seat.other().index()][i])
+    }
+
+    pub(super) fn bump_cult(
+        &mut self,
+        seat: Player,
+        track: Track,
+        spaces: u8,
+    ) -> Result<(), &'static str> {
+        let credit = self.obligations.towns.len() as u32;
+        self.cults.advance(
+            seat,
+            track,
+            spaces,
+            &mut self.keys[seat.index()],
+            credit,
+            &mut self.rounds.wallet_mut(seat).resources.power,
+        )?;
+        Ok(())
+    }
+
+    fn component(&self, seat: Player, origin: Hex, river: Option<Hex>) -> BTreeSet<Hex> {
+        let mut seen = BTreeSet::from([origin]);
+        let mut todo = vec![origin];
+        while let Some(at) = todo.pop() {
+            for (&h, s) in &self.structures {
+                if s.owner == seat
+                    && (self.direct(at, h)
+                        || river.is_some_and(|r| at.distance(r) == 1 && h.distance(r) == 1))
+                    && seen.insert(h)
+                {
+                    todo.push(h);
+                }
+            }
+        }
+        seen
+    }
+
+    fn town_eligible(&self, seat: Player, buildings: &BTreeSet<Hex>) -> bool {
+        if buildings.len() < 3 || !buildings.is_disjoint(&self.town_buildings) {
+            return false;
+        }
+        let kinds = buildings.iter().map(|h| self.structures[h].kind);
+        (buildings.len() >= 4 || kinds.clone().any(|b| b == Building::Sanctuary))
+            && kinds.map(Building::power).sum::<u8>() >= if self.favors(seat)[4] { 6 } else { 7 }
+    }
+
+    pub(super) fn refresh_towns(&mut self, seat: Player) {
+        let mermaids = self.factions[seat.index()] == Faction::Mermaids;
+        if mermaids {
+            self.obligations.towns.clear();
+        }
+        let mut visited = BTreeSet::<Hex>::new();
+        let mut components = Vec::new();
+        for (&hex, structure) in &self.structures {
+            if structure.owner != seat || visited.contains(&hex) {
+                continue;
+            }
+            let connected = self.component(seat, hex, None);
+            visited.extend(&connected);
+            if self.town_eligible(seat, &connected) {
+                components.push(connected);
+            }
+        }
+        components.sort_by_key(|c| c.iter().map(|h| (h.1, h.0)).min());
+        for connected in components {
+            if let Some(overlap) = self
+                .obligations
+                .towns
+                .iter()
+                .position(|town| !town.buildings.is_disjoint(&connected))
+            {
+                let reserved: BTreeSet<_> = self
+                    .obligations
+                    .towns
+                    .iter()
+                    .flat_map(|t| t.buildings.iter().copied())
+                    .collect();
+                self.obligations.towns[overlap]
+                    .buildings
+                    .extend(connected.difference(&reserved));
+            } else {
+                self.obligations.towns.push(Town {
+                    buildings: connected,
+                    river: None,
+                });
+            }
+        }
+    }
+
+    fn delayed_towns(&self, seat: Player) -> Vec<Town> {
+        if self.factions[seat.index()] != Faction::Mermaids || !self.obligations.towns.is_empty() {
+            return Vec::new();
+        }
+        let mut towns = Vec::new();
+        for &river in &self.river {
+            if self.town_tiles.contains_key(&river) {
+                continue;
+            }
+            let Some(from) = river
+                .neighbors()
+                .find(|h| self.structures.get(h).is_some_and(|s| s.owner == seat))
+            else {
+                continue;
+            };
+            let component = self.component(seat, from, Some(river));
+            if component.len() > self.component(seat, from, None).len()
+                && self.town_eligible(seat, &component)
+            {
+                towns.push(Town {
+                    buildings: component,
+                    river: Some(river),
+                });
+            }
+        }
+        towns.sort_by_key(|t| (t.anchor().1, t.anchor().0));
+        towns
+    }
+
+    fn town_choices(&self, towns: &[Town], out: &mut Vec<RewardAction>) {
+        for town in towns {
+            for tile in TownTile::ALL {
+                if self
+                    .town_tiles
+                    .values()
+                    .filter(|&&(_, t)| t == tile)
+                    .count()
+                    < 2
+                {
+                    out.push(RewardAction::Town {
+                        at: town.anchor(),
+                        tile,
+                    });
+                }
+            }
+        }
+    }
+
+    pub fn reward_choices(&self) -> Vec<RewardAction> {
+        use RewardAction::*;
+        let Some(seat) = self.decision_owner() else {
+            return Vec::new();
+        };
+        let pending = &self.obligations;
+        if pending.leech.is_some() {
+            return vec![Leech(Response::AcceptMaximum), Leech(Response::Decline)];
+        }
+        if let Some((candidates, count)) = pending.top {
+            return (0u8..16)
+                .filter(|&m| m & !candidates == 0 && m.count_ones() == count)
+                .map(TownCultTop)
+                .collect();
+        }
+        let mut actions = Vec::new();
+        let town = !pending.towns.is_empty();
+        self.town_choices(&pending.towns, &mut actions);
+        if pending.ordination {
+            actions.extend((0..=self.wallet(seat).resources.workers.min(3) as u8).map(Ordination));
+            if !town {
+                return actions;
+            }
+        }
+        if pending.favor > 0 {
+            actions.extend(
+                (0..12)
+                    .filter(|&tile| self.favor_available(seat, tile))
+                    .map(Favor),
+            );
+            if !town {
+                return actions;
+            }
+        }
+        if pending.cultist && !town {
+            return TRACKS.map(Cultists).to_vec();
+        }
+        if let Some(spades) = &pending.halflings {
+            let home = self.factions[seat.index()].home();
+            let can_transform =
+                spades.left > 0 && spades.targets.iter().all(|h| self.terrain[h] == home);
+            if can_transform {
+                for (&at, &before) in &self.terrain {
+                    if before == 7
+                        || self.structures.contains_key(&at)
+                        || spades.targets.contains(&at)
+                        || !self.reachable(seat, at, true)
+                    {
+                        continue;
+                    }
+                    for terrain in 0..7 {
+                        let Some(n) = self.halfling_steps(seat, before, terrain, spades) else {
+                            continue;
+                        };
+                        if n > 0 {
+                            actions.push(HalflingSpade { at, terrain });
+                        }
+                    }
+                }
+            }
+            let cost = Building::Dwelling.cost(Faction::Halflings, false);
+            if self.income_context()[seat.index()]
+                .buildings
+                .count(Building::Dwelling)
+                < Building::Dwelling.supply()
+                && self.wallet(seat).resources.pay(cost).is_ok()
+            {
+                actions.extend(
+                    spades
+                        .targets
+                        .iter()
+                        .copied()
+                        .filter(|h| self.terrain[h] == home)
+                        .map(HalflingDwelling),
+                );
+            }
+            actions.push(HalflingSkip);
+            return actions;
+        }
+        if town {
+            return actions;
+        }
+        if let Phase::CultSpades { remaining, .. } = self.rounds.phase() {
+            let faction = self.factions[seat.index()];
+            for (&at, &before) in &self.terrain {
+                if before == 7
+                    || before == faction.home()
+                    || self.structures.contains_key(&at)
+                    || !self.reachable(seat, at, false)
+                {
+                    continue;
+                }
+                if faction == Faction::Giants {
+                    if remaining[seat.index()] >= 2 {
+                        actions.push(CultSpade {
+                            at,
+                            terrain: faction.home(),
+                        });
+                    }
+                } else {
+                    actions.push(CultSpade {
+                        at,
+                        terrain: (before + 1) % 7,
+                    });
+                    actions.push(CultSpade {
+                        at,
+                        terrain: (before + 6) % 7,
+                    });
+                }
+            }
+        } else if matches!(self.rounds.phase(), Phase::Action { .. }) {
+            self.town_choices(&self.delayed_towns(seat), &mut actions);
+        }
+        actions
+    }
+
+    fn halfling_steps(
+        &self,
+        seat: Player,
+        before: u8,
+        terrain: u8,
+        state: &HalflingSpades,
+    ) -> Option<u8> {
+        let n = self.transform_distance(seat, before, terrain, 0)?;
+        if n <= state.left {
+            return Some(n);
+        }
+        let home = Faction::Halflings.home();
+        (state.targets.is_empty()
+            && self.transform_distance(seat, before, home, 0)?
+                == n + self.transform_distance(seat, terrain, home, 0)?
+            && self
+                .wallet(seat)
+                .resources
+                .pay(self.terra_cost(seat, n - state.left))
+                .is_ok())
+        .then_some(n)
+    }
+
+    pub fn apply_reward(&mut self, seat: Player, action: RewardAction) -> Result<(), &'static str> {
+        if self.decision_owner() != Some(seat) || !self.reward_choices().contains(&action) {
+            return Err("illegal reward action");
+        }
+        let mut next = self.clone();
+        next.apply_reward_inner(seat, action)?;
+        *self = next;
+        Ok(())
+    }
+
+    fn apply_reward_inner(
+        &mut self,
+        seat: Player,
+        action: RewardAction,
+    ) -> Result<(), &'static str> {
+        use RewardAction::*;
+        match action {
+            Leech(answer) => {
+                let mut wallets = Player::ALL.map(|p| self.wallet(p));
+                let change = resolve(
+                    &mut self.obligations.leech,
+                    seat,
+                    answer,
+                    self.factions,
+                    &mut wallets,
+                )?;
+                for p in Player::ALL {
+                    *self.rounds.wallet_mut(p) = wallets[p.index()];
+                }
+                self.obligations.cultist = matches!(change, Reaction::ChooseCultTrack(_));
+            }
+            Favor(tile) => {
+                self.favors[seat.index()][tile as usize] = true;
+                self.obligations.favor -= 1;
+                self.refresh_towns(seat);
+                self.bump_cult(seat, TRACKS[(tile % 4) as usize], 3 - tile / 4)?;
+            }
+            Ordination(count) => {
+                let gained = u32::from(count).min(self.priest_capacity(seat));
+                let r = &mut self.rounds.wallet_mut(seat).resources;
+                r.workers -= u32::from(count);
+                r.priests += gained;
+                self.obligations.ordination = false;
+            }
+            Cultists(track) => {
+                self.bump_cult(seat, track, 1)?;
+                self.obligations.cultist = false;
+            }
+            Town { at, tile } => self.found_town(seat, at, tile)?,
+            TownCultTop(mask) => {
+                self.all_cults(seat, mask)?;
+                self.obligations.top = None;
+            }
+            HalflingSpade { at, terrain } => {
+                let before = self.terrain[&at];
+                let n = self
+                    .transform_distance(seat, before, terrain, 0)
+                    .ok_or("invalid spade distance")?;
+                let remaining = self.obligations.halflings.as_ref().unwrap().left;
+                let cost = self.terra_cost(seat, n.saturating_sub(remaining));
+                self.rounds.wallet_mut(seat).resources.pay(cost)?;
+                self.terrain.insert(at, terrain);
+                self.award_spades(seat, n, true)?;
+                let halflings = self.obligations.halflings.as_mut().unwrap();
+                halflings.left = remaining.saturating_sub(n);
+                halflings.targets.insert(at);
+            }
+            HalflingDwelling(at) => {
+                self.rounds
+                    .wallet_mut(seat)
+                    .resources
+                    .pay(Building::Dwelling.cost(Faction::Halflings, false))?;
+                self.obligations.halflings = None;
+                self.construct(seat, at, Building::Dwelling)?;
+            }
+            HalflingSkip => {
+                self.obligations.halflings = None;
+            }
+            CultSpade { at, terrain } => {
+                let n = if self.factions[seat.index()] == Faction::Giants {
+                    2
+                } else {
+                    1
+                };
+                self.terrain.insert(at, terrain);
+                self.award_spades(seat, n, false)?;
+                self.rounds
+                    .consume_reward_spades(seat, n, self.income_context())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn found_town(&mut self, seat: Player, at: Hex, tile: TownTile) -> Result<(), &'static str> {
+        let town = if let Some(i) = self
+            .obligations
+            .towns
+            .iter()
+            .position(|town| town.anchor() == at)
+        {
+            self.obligations.towns.remove(i)
+        } else {
+            self.delayed_towns(seat)
+                .into_iter()
+                .find(|t| t.anchor() == at)
+                .ok_or("town is no longer eligible")?
+        };
+        self.town_buildings.extend(town.buildings);
+        self.town_tiles.insert(at, (seat, tile));
+        self.keys[seat.index()] += 1;
+        let bonus = self.rounds.tile().action_points(ScoringAction::Town)
+            + if self.factions[seat.index()] == Faction::Witches {
+                5
+            } else {
+                0
+            };
+        self.add_points(seat, tile.points() + bonus)?;
+        let gained_priest = u32::from(self.priest_capacity(seat) > 0);
+        let r = &mut self.rounds.wallet_mut(seat).resources;
+        if self.factions[seat.index()] == Faction::Swarmlings {
+            r.workers += 3;
+        }
+        match tile {
+            TownTile::Coins => r.coins += 6,
+            TownTile::Power => {
+                r.power.gain(8)?;
+            }
+            TownTile::Workers => r.workers += 2,
+            TownTile::Priest => r.priests += gained_priest,
+            TownTile::Cult => {
+                let candidates = self
+                    .cults
+                    .top_candidates(seat, 1)
+                    .into_iter()
+                    .fold(0u8, |mask, t| mask | (1 << t as u8));
+                let key_capacity =
+                    (self.keys[seat.index()] + self.obligations.towns.len() as i32).max(0) as u32;
+                if candidates.count_ones() > key_capacity {
+                    self.obligations.top = Some((candidates, key_capacity));
+                } else {
+                    self.all_cults(seat, candidates)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn all_cults(&mut self, seat: Player, top_mask: u8) -> Result<(), &'static str> {
+        for track in TRACKS {
+            let before = self.cults.positions(seat)[track as usize];
+            if before != 9 || top_mask & (1 << track as u8) != 0 {
+                self.bump_cult(seat, track, 1)?;
+            }
+        }
+        Ok(())
+    }
+}
