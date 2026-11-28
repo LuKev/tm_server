@@ -36,7 +36,7 @@ type TestWebSocketWindow = Window & {
   __TM_TEST_CLOSE_WEBSOCKET__?: () => void
 }
 
-export const websocketURL = (location: Location, configuredAPIURL?: string): string => {
+const websocketURL = (location: Location, configuredAPIURL?: string): string => {
   const baseURL = configuredAPIURL?.trim() || location.origin
   const url = new URL('/api/ws', baseURL)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'

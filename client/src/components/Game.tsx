@@ -60,6 +60,14 @@ type ConfirmDialog = {
 
 type HexCoord = { q: number; r: number }
 
+function withDefaultAuctionBids(current: Record<string, number>, factions: readonly string[]) {
+  const next = { ...current }
+  for (const faction of factions) {
+    if (next[faction] === undefined) next[faction] = 0
+  }
+  return next
+}
+
 const DEFAULT_PLAYER_OPTIONS: PlayerOptions = {
   autoLeechMode: 'off',
   autoConvertOnPass: false,
@@ -688,29 +696,13 @@ export const Game = () => {
   useEffect(() => {
     if (pendingDecisionType !== 'auction_bid') return
     if (pendingAuctionFactions.length === 0) return
-    setAuctionBidInputs((current) => {
-      const next = { ...current }
-      pendingAuctionFactions.forEach((faction) => {
-        if (next[faction] === undefined) {
-          next[faction] = 0
-        }
-      })
-      return next
-    })
+    setAuctionBidInputs((current) => withDefaultAuctionBids(current, pendingAuctionFactions))
   }, [auctionState?.currentBids, pendingAuctionFactions, pendingDecisionType])
 
   useEffect(() => {
     if (!isFastAuctionBidDecisionForMe) return
     if (pendingAuctionFactions.length === 0) return
-    setFastAuctionBidInputs((current) => {
-      const next = { ...current }
-      pendingAuctionFactions.forEach((faction) => {
-        if (next[faction] === undefined) {
-          next[faction] = 0
-        }
-      })
-      return next
-    })
+    setFastAuctionBidInputs((current) => withDefaultAuctionBids(current, pendingAuctionFactions))
   }, [isFastAuctionBidDecisionForMe, pendingAuctionFactions])
 
   const hasPendingSpadesForMe = useMemo(() => {

@@ -1,6 +1,6 @@
 // Color constants - Based on terra-mystica/stc/game.js and common.js
 
-import { TerrainType, FactionType, CultType } from '../types/game.types';
+import { TerrainType, FactionType } from '../types/game.types';
 
 // Terrain colors
 export const TERRAIN_COLORS: Record<TerrainType, string> = {
@@ -71,14 +71,6 @@ const CONTRAST_COLORS: Record<string, string> = {
   '#edf8ff': '#000',  // Ice -> Black
   '#ff8a2a': '#000',  // Volcano -> Black
   '#ddd4c7': '#000',  // Colorless -> Black
-};
-
-// Cult track colors (from terra-mystica/stc/game.js)
-export const CULT_COLORS: Record<CultType, string> = {
-  [CultType.Fire]: '#f88',
-  [CultType.Water]: '#ccf',
-  [CultType.Earth]: '#b84',
-  [CultType.Air]: '#f0f0f0',
 };
 
 /**

@@ -4,8 +4,8 @@ import { useActionService } from '../services/actionService'
 import { useWebSocket } from '../services/WebSocketContext'
 
 type Hex = { q: number; r: number }
-export type SpadeTarget = { hex: Hex; terrain: TerrainType }
-export type PowerSpadeDraft = {
+type SpadeTarget = { hex: Hex; terrain: TerrainType }
+type PowerSpadeDraft = {
   actionType: PowerActionType.Spade | PowerActionType.DoubleSpade
   useCoins: boolean
   terrain: TerrainType
@@ -18,7 +18,7 @@ export type PowerSpadeDraft = {
   error: string | null
 }
 
-export function powerSpadeParams(draft: PowerSpadeDraft): Record<string, unknown> {
+function powerSpadeParams(draft: PowerSpadeDraft): Record<string, unknown> {
   return {
     spadeActionVersion: 2,
     actionType: draft.actionType,

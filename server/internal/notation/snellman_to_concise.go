@@ -1371,22 +1371,23 @@ func hasPastValidLeechBinding(
 		if strings.TrimSpace(round.Rows[r][columns[col]]) != "" {
 			continue
 		}
-		pRow, pCol, pTok, ok := findPreviousNonLeech(round, columns, r, col)
-		if !ok {
-			continue
+		if hasEligiblePreviousLeechTrigger(round, columns, r, col, sourceFaction, lastPrevRow, lastPrevCol) {
+			return true
 		}
-		if !actionMayTriggerLeech(pTok) {
-			continue
-		}
-		if sourceFaction != "" && normalizeFactionNameForMatching(columns[pCol]) != sourceFaction {
-			continue
-		}
-		if lastPrevRow >= 0 && lastPrevCol >= 0 && lastPrevRow == pRow && lastPrevCol == pCol {
-			continue
-		}
-		return true
 	}
 	return false
+}
+
+func hasEligiblePreviousLeechTrigger(round *snellmanRoundData, columns []string, row, col int, sourceFaction string, lastPrevRow, lastPrevCol int) bool {
+	pRow, pCol, token, ok := findPreviousNonLeech(round, columns, row, col)
+	if !ok || !actionMayTriggerLeech(token) {
+		return false
+	}
+	if sourceFaction != "" && normalizeFactionNameForMatching(columns[pCol]) != sourceFaction {
+		return false
+	}
+	// A preceding action can only anchor one response from the same reactor.
+	return pRow != lastPrevRow || pCol != lastPrevCol
 }
 
 func findPreviousNonLeech(round *snellmanRoundData, columns []string, row, col int) (int, int, string, bool) {
@@ -1456,20 +1457,9 @@ func hasFutureValidLeechBinding(
 		return false
 	}
 	for r := row + 1; r <= len(round.Rows); r++ {
-		pRow, pCol, pTok, ok := findPreviousNonLeech(round, columns, r, col)
-		if !ok {
-			continue
+		if hasEligiblePreviousLeechTrigger(round, columns, r, col, sourceFaction, lastPrevRow, lastPrevCol) {
+			return true
 		}
-		if !actionMayTriggerLeech(pTok) {
-			continue
-		}
-		if sourceFaction != "" && normalizeFactionNameForMatching(columns[pCol]) != sourceFaction {
-			continue
-		}
-		if lastPrevRow >= 0 && lastPrevCol >= 0 && lastPrevRow == pRow && lastPrevCol == pCol {
-			continue
-		}
-		return true
 	}
 	return false
 }
@@ -1489,20 +1479,9 @@ func findFutureLeechPlacementRow(
 		if r < len(round.Rows) && strings.TrimSpace(round.Rows[r][reactorFaction]) != "" {
 			continue
 		}
-		pRow, pCol, pTok, ok := findPreviousNonLeech(round, columns, r, col)
-		if !ok {
-			continue
+		if hasEligiblePreviousLeechTrigger(round, columns, r, col, sourceFaction, lastPrevRow, lastPrevCol) {
+			return r
 		}
-		if !actionMayTriggerLeech(pTok) {
-			continue
-		}
-		if sourceFaction != "" && normalizeFactionNameForMatching(columns[pCol]) != sourceFaction {
-			continue
-		}
-		if lastPrevRow >= 0 && lastPrevCol >= 0 && lastPrevRow == pRow && lastPrevCol == pCol {
-			continue
-		}
-		return r
 	}
 	return -1
 }
@@ -1522,20 +1501,9 @@ func findPastLeechPlacementRow(
 		if strings.TrimSpace(round.Rows[r][reactorFaction]) != "" {
 			continue
 		}
-		pRow, pCol, pTok, ok := findPreviousNonLeech(round, columns, r, col)
-		if !ok {
-			continue
+		if hasEligiblePreviousLeechTrigger(round, columns, r, col, sourceFaction, lastPrevRow, lastPrevCol) {
+			return r
 		}
-		if !actionMayTriggerLeech(pTok) {
-			continue
-		}
-		if sourceFaction != "" && normalizeFactionNameForMatching(columns[pCol]) != sourceFaction {
-			continue
-		}
-		if lastPrevRow >= 0 && lastPrevCol >= 0 && lastPrevRow == pRow && lastPrevCol == pCol {
-			continue
-		}
-		return r
 	}
 	return -1
 }
