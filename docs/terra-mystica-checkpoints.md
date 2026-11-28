@@ -35,3 +35,25 @@ For new results, retain the pinned binary, manifest, full committed replay
 and weights including optimizer state, hashes, and paired reports.
 Verify remote downloads against the local hashes before considering a
 backup complete. Do not change Drive sharing or overwrite earlier packages.
+
+## Learning-rate sweep
+
+The [sweep](terra-mystica-learning-rate.md) saved twelve diagnostic weights.
+Extract the evidence and six weight archives into the same new directory;
+these archives do not need joining. Copy the two pilot cycle-4 files in as
+`seed-44.native` and `seed-55.native`. Run `python3 audit_fit.py` to verify
+weight, replay and outcome coverage without training. All seven downloaded
+archives matched their SHA-256, and a local restore reproduced the audit.
+
+Each filename begins with `tm-native-lr-20261127-` and ends in `.tar.gz`.
+Low contains rates .0001/.0003, medium .001/.003, high .01/.03.
+
+| Archive suffix | SHA-256 |
+| --- | --- |
+| `evidence` | `7e8d3cacf698677c790d8707b05006d0226261731c5092ca75cc08f133e9811c` |
+| `seed-44-low` | `cc58f2fc5f38d247c21771349a113bdd5817b42ddd4cf5d6e9d17b9a6f5837ba` |
+| `seed-44-medium` | `30414f0a0372ace48feda2411e95e5355dbea389a97fcf267869b56231d02f99` |
+| `seed-44-high` | `5ab1258f189aab3aeb01ac250fda7a7c17a3b9d609f4889fc9de73440d960fec` |
+| `seed-55-low` | `51940ccec5dd739f8bfdafd117ce18a204c54be1949cdbf16cdc45105faa5395` |
+| `seed-55-medium` | `c33ddbcf50bd3f2a7d196c70f9dfc7660889ce5895c037d14ab5cf51f59aea29` |
+| `seed-55-high` | `c95294c5e16131ba5daf1861e4e4b8b3a64dc0367c3ac22916b0870f5c034db6` |

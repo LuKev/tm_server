@@ -15,9 +15,9 @@ seed Rust runs. See [the archive index](terra-mystica-experiment-history.md).
 3. **Fit the teacher.** The [frozen-replay result](terra-mystica-native-alphazero-teacher-transfer.md)
    failed at 0.0001 with one and four expected exposures. Compare learning
    rates at one exposure, same model and self-play, splits by whole game.
-   See the [frozen learning-rate protocol](terra-mystica-learning-rate.md).
-   Inspect training and held-out policy KL and terminal value MSE. Fix the
-   protocol and selection thresholds before seeing results.
+   The [six-rate screen](terra-mystica-learning-rate.md) also failed:
+   a larger step alone barely moved policy KL and high rates damaged value.
+   Isolate the joint policy/value update before another full training run.
 4. **Prove strength.** Test the selected child versus its own parent at
    identical search budgets on unseen seat-swapped starts. Report both
    lineages and paired uncertainty separately. Then test multiple cycles of
