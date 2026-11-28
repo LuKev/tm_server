@@ -10,27 +10,21 @@ import numpy as np
 import torch
 
 from batching import collate_positions
-from model import ModelConfig, TerraMysticaNet, load_checkpoint, model_fingerprint, resolve_model_config
+from model import ModelConfig, TerraMysticaNet
 from schema import encode_position
 
 
 class RustNetworkParity(unittest.TestCase):
     def test_scalar_small(self):
-        if self.checkpoint:
-            self.skipTest("external checkpoint selects the architecture")
         self.compare(ModelConfig(channels=8, residual_blocks=2))
 
     def test_main_architecture(self):
-        self.compare(resolve_model_config("auto", self.checkpoint)[1] if self.checkpoint
-                     else ModelConfig(channels=128, residual_blocks=10))
+        self.compare(ModelConfig(channels=128, residual_blocks=10))
 
     def compare(self, config):
         torch.set_num_threads(1)
         torch.manual_seed(44)
         model = TerraMysticaNet(config).eval()
-        if self.checkpoint:
-            payload = load_checkpoint(self.checkpoint, model)
-            self.assertEqual(payload["model_id"], "model-" + model_fingerprint(model))
         weights = b"".join(p.detach().numpy().astype("<f4").tobytes() for p in model.parameters())
         record = json.loads(subprocess.check_output([self.go_fixture], timeout=30))
         for actions in (record["actions"], list(reversed(record["actions"]))):
@@ -48,8 +42,7 @@ class RustNetworkParity(unittest.TestCase):
                 logits, values = model(*collate_positions([encoded]).model_inputs())
             expected = torch.cat([values, logits[0]]).numpy()
             np.testing.assert_allclose(np.frombuffer(result, dtype="<f4"), expected, atol=2e-5, rtol=2e-5)
-            if not self.checkpoint:
-                self.compare_optimizer(config, payload, encoded, count, expected)
+            self.compare_optimizer(config, payload, encoded, count, expected)
 
     def compare_optimizer(self, config, payload, encoded, count, forward):
         # Keep an independent PyTorch learner and compare every parameter after
@@ -80,5 +73,4 @@ class RustNetworkParity(unittest.TestCase):
 
 if __name__ == "__main__":
     RustNetworkParity.go_fixture, RustNetworkParity.rust_fixture = sys.argv[1:3]
-    RustNetworkParity.checkpoint = sys.argv[3] if len(sys.argv) > 3 else None
     unittest.main(argv=sys.argv[:1])

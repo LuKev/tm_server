@@ -1,114 +1,60 @@
-# Native AlphaZero: search-teacher confirmation and transfer
+# Native search and frozen-replay transfer
 
-This is a development experiment with the Rust 10×128 hex-CNN. The diagnostic
-does not change the [AlphaZero objective](../paper.pdf), introduce an acceptance
-gate into continual self-play, or use the final confirmatory suite. See the
-[Rust migration guide](terra-mystica-rust-migration.md) for the normal runner.
+Development experiments on two 10×128 Rust hex-CNN lineages. No final
+confirmation, model promotion, or change to the [AlphaZero objective](../paper.pdf).
 
-## Search produces a stronger teacher
+## Search versus raw policy
 
-The first screen used 32 pairs per lineage and was inconclusive for seed 55.
-This run used **128 new seat-swapped pairs per lineage**. Both sides loaded the
-same cycle-4 checkpoint; the candidate used normal PUCT at 128 simulations and
-the baseline used greedy raw policy. No root noise. Four single-threaded
-Accelerate CPU workers ran the arenas on an Apple M5. Case seeds were
-`202611290000 + 1000*lineage + block` for blocks 0–15 of eight pairs each.
+Same cycle-4 weights on both sides; greedy play without root noise. Use 128
+new seat-swapped pairs/lineage (512 natural games total), 128 simulations
+against policy-only. Case seed per eight-pair block:
+`202611290000 + 1000*lineage + block` for blocks 0–15.
 
-| Lineage | Candidate W/D/L | Score | Paired 95% interval | Candidate visits |
+| Lineage | W/D/L | Score | Paired 95% interval | Search visits |
 | --- | ---: | ---: | ---: | ---: |
 | 44 | 217/6/33 | 85.94% | 81.32–90.56% | 1,251,072 |
 | 55 | 160/8/88 | 64.06% | 58.92–69.21% | 916,864 |
 
-All 512 games finished naturally, and the 32 block reports passed the hash,
-budget, terminal scoring, and completeness checks. Elapsed time was 36.0 min.
-The fixed-sample interval was the mean of pair scores ± 1.98 standard errors;
-the two lineages were not pooled. Both met the preregistered requirement of a
-score ≥55% and an individual lower bound above 50%. These were not equal-compute
-matches. They establish better play from search with frozen weights, not
-stronger play from the next learner checkpoint.
+The 32 blocks passed digest, budget and terminal checks. Four single-thread
+Accelerate workers on Apple M5 took 36 min. Mean pair score ±1.98 standard
+errors; lineages were not pooled. Each passed ≥55% and lower bound >50%.
+This compares playing budgets, not equal compute or the next checkpoint.
 
-## Frozen-replay transfer
+## Fit on frozen self-play
 
-From each tested parent, generate four 16-game shards with 128-simulation
-self-play, temp 1, PUCT 1.5, and root Dirichlet weight .25/total concentration
-10. Only natural terminal WDL labels and root visit counts enter training.
-Replay seeds are `202611292000 + 1000*lineage + block` (blocks 0–3).
+Per parent, four 16-game shards at 128 simulations, PUCT 1.5, temperature 1,
+root noise weight .25/concentration 10. Train on visits and WDL only. Seeds:
+`202611292000 + 1000*lineage + block`; split `202611294000 + lineage`;
+sampling `202611295000 + lineage`. Split 48/16 whole games; no canonical
+train/validation overlap. Seed 44 had 3,084/1,090 positions; seed 55 had
+2,685/1,043. All eight shards verified.
 
-The diagnostic verifies digests, actor, seed schedule, legal move sets, visit
-budgets and outcomes before splitting **48 training games and 16 validation
-games**. It reports any canonical-state overlap between folds. The split seed
-is `202611294000 + lineage`; the sample seed is `202611295000 + lineage`.
-Both arms load the same parent weights and reset momentum identically. They
-use SGD 0.0001, momentum .9, weight decay .0001, batch32, the same uniformly
-sampled minibatch prefix, and one or four expected draws per training position.
+Use batch 32, SGD 0.0001, momentum .9, weight decay .0001, reset momentum,
+and match the minibatch prefix. Compare one and four expected draws/position.
 
-An arm advances only if **both** lineages reduce held-out policy KL by ≥5%
-relative to their parents and worsen held-out value MSE by ≤5%. If both arms
-pass, select one expected draw per position. No validation positions are used
-in SGD. If neither arm passes, do not run a child arena. For a passing arm,
-compare each child to its parent at a common 32-simulation budget on 128 fresh
-pairs per lineage (`202611296000 + 1000*lineage + block`); both lower paired
-bounds must exceed 50% to establish transfer. Fitting is not itself evidence
-of playing-strength gain.
-
-### Result: no arm advanced
-
-All 128 self-play games finished naturally and all eight replay shards passed
-verification. Seed 44 had 3,084 training and 1,090 validation positions; seed
-55 had 2,685 training and 1,043 validation positions. Neither lineage had a
-canonical state shared between the folds.
-
-| Lineage | Expected draws per position | SGD updates | Training policy KL reduction | Held-out policy KL reduction | Held-out value MSE change |
+| Seed | Draws | Updates | Training KL reduction | Held-out KL reduction | Held-out MSE change |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 44 | 1 | 97 | 2.77% | 3.23% | −3.28% |
 | 44 | 4 | 386 | 2.98% | 3.13% | +7.40% |
 | 55 | 1 | 84 | 0.84% | 0.68% | +0.18% |
 | 55 | 4 | 336 | 1.57% | 0.76% | +40.61% |
 
-No arm reached the 5% held-out KL reduction in either lineage. Four draws
-also exceeded the permitted value error increase in both. The child arena
-was not run, no checkpoint was promoted, and the final suite remains untouched.
-This shows that search improved play, but this learner configuration did not
-fit enough of the improvement to justify a strength test. It does not show
-that a child would lose, or identify the model's capacity as the cause.
+Neither arm reduced held-out policy KL by 5% in both lineages; 4× reuse also
+exceeded the 5% value MSE allowance. No child arena ran. This is a failed
+transfer gate, not proof a child would lose or the model needs more capacity.
+Test learning rates at one exposure on fresh whole-game folds next; only
+arena-test a passing child at a common 32 simulations.
 
-The next diagnostic is a bounded learning-rate comparison at one expected
-draw per position, keeping the model, optimizer settings other than learning
-rate, pure self-play, and evaluation budget fixed. Freeze the arms and gates
-before running on a fresh whole-game split. Check per-head training and
-validation curves together: the small training KL reductions make it
-premature to spend more compute on replay reuse or a larger network.
+## Reproduce
 
-### Tool and artifacts
+Build `//rust_engine:tm_az_transfer` with Bazel. It verifies frozen inputs
+and publishes immutable diagnostic weights, not a continual run. Historical
+CLI and protocol: `b689fbd:docs/terra-mystica-native-alphazero-teacher-transfer.md`.
+Full reports, pinned executables and scripts are in the
+[Drive archive](terra-mystica-checkpoints.md), locally
+`artifacts/az/native-teacher-transfer-20261128/` (UTC artifact date).
 
-From `server`, build and test the diagnostic with:
-
-```sh
-bazel test -c opt //rust_engine:transfer_smoke_test
-bazel build -c opt //rust_engine:tm_az_transfer //rust_engine:tm_az_native
-```
-
-`tm_az_transfer replay` takes the parent checkpoint, embedded SHA-256, seed,
-game count, simulation count, and output path. `tm_az_transfer fit` takes the
-same parent identity, split and sample seeds, held-out game count, games per
-shard, simulations, an existing output directory, then repeated
-`SEED SHA256 SHARD` triples. It writes immutable `exposure-1.native` and
-`exposure-4.native` checkpoint files. These load for arena evaluation only;
-their lineage is not a continual run. The smoke test exercises both commands,
-same-input recovery, duplicate-shard and wrong-seed rejection, and arena load.
-
-The local run is under `artifacts/az/native-teacher-transfer-20261128/`.
-`PROTOCOL.md` freezes the procedure; `frozen.sha256` and `fit-frozen.sha256`
-pin executable and wrapper bytes. `TEACHER.json` links block outcomes to
-checkpoint and runtime digests; `DATASET.json` records the verified replay
-shards and `FIT.json` records both arms and the closed gate. Keep
-checkpoint/replay artifacts out of Git.
-Reopen completed work with the archived executable and leave failed attempts
-preserved; never overwrite already published evidence.
-
-SHA-256 of the local evidence:
-
-| Artifact | SHA-256 |
+| Report | SHA-256 |
 | --- | --- |
 | `TEACHER.json` | `0823b4550b8624a2b614652921d0e07034d24434fcd8827eed18971cf3ebb4c2` |
 | `DATASET.json` | `e1c0615b1c137be200037d3b3073b426a1e312605b2a79bc3306662cf9d0c9f9` |

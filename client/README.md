@@ -1,150 +1,21 @@
-# Terra Mystica Frontend
+# Client
 
-React + TypeScript frontend for Terra Mystica multiplayer board game with Canvas-based rendering.
+React, TypeScript, Vite, and Zustand. The Go server owns live game state and
+validates actions. `GameBoard/` and `CultTracks/` render the board and cult
+positions; `WebSocketContext.tsx` handles transport.
 
-## 🎯 Overview
+Routes: `/` (lobby), `/import` (Snellman/BGA/concise import), `/game/:gameId`
+(live play or spectator), `/replay/:gameId` (replay). Deployment can set
+`VITE_BASE_PATH`; Vite's local backend proxy defaults to port 8080.
 
-Complete frontend implementation featuring:
-- **Canvas-based hex map** with 113 hexes, buildings, bridges, and hover effects
-- **Cult tracks sidebar** with faction markers, position tracking, and bonus tiles
-- **Real-time WebSocket** integration with game server
-- **Type-safe architecture** mirroring Go backend models
+From `server/`:
 
-## 🚀 Quick Start
-
-```bash
-cd client
-npm install
-npm run dev
+```sh
+bazel run //:client_dependencies -- install
+bazel run //:client_dependencies -- run dev
+bazel test //:client_build_test --test_output=errors --nocache_test_results
+bazel test //:client_production_ui_test --test_output=errors --nocache_test_results
 ```
 
-Visit `http://localhost:5173` to access the game.
-
-## 📁 Project Structure
-
-```
-src/
-├── components/
-│   ├── GameBoard/
-│   │   ├── HexGridCanvas.tsx    # Canvas hex renderer (ported from game.js)
-│   │   └── GameBoard.tsx        # Main game container
-│   ├── CultTracks/
-│   │   └── CultTracks.tsx       # Cult track rendering
-│   ├── Game.tsx                 # Full game view (board + cult tracks)
-│   ├── ImportGame.tsx           # Replay import flow
-│   └── Lobby.tsx                # Game lobby
-├── types/
-│   └── game.types.ts            # TypeScript types (mirrors Go backend)
-├── utils/
-│   ├── hexUtils.ts              # Hex coordinate utilities
-│   └── colors.ts                # Color constants
-├── stores/
-│   └── gameStore.ts             # Zustand state management
-└── services/
-    └── WebSocketContext.tsx     # WebSocket connection
-```
-
-## 🎮 Features
-
-### ✅ Completed
-
-- **Hex Map Rendering**
-  - All 113 base game hexes with correct terrain colors
-  - 5 building types (Dwelling, Trading House, Temple, Sanctuary, Stronghold)
-  - Bridge rendering along hex edges between distance-2 hexes
-  - Proper Z-order layering and hover highlighting
-
-- **Cult Tracks**
-  - 4 vertical tracks (Fire, Water, Earth, Air) with positions 0-10
-  - Faction markers with uppercase letters
-  - Position 10 hexagons and tied position handling
-  - Bonus tiles with power values and faction-colored priests
-  - Integrated sidebar layout adjacent to game board
-
-- **Replay Import**
-  - Snellman and BGA log import flows
-  - Replay stepping and missing-info handling
-
-### 🚧 In Progress
-
-- WebSocket game state integration
-- Action handling and move inference
-- Player resource displays
-
-## 🔧 Development
-
-### Reference Implementation
-Based on `terra-mystica/stc/game.js` with direct port of drawing logic to TypeScript/React.
-
-### Key Differences
-- **Coordinate System**: Progressive offset for backend compatibility
-- **Component Architecture**: React components with Zustand state management
-- **Type Safety**: Full TypeScript integration with Go backend types
-
-## 🌐 Available Routes
-
-- `/` - Game lobby
-- `/import` - Import replay
-- `/game/:id` - Main game view
-- `/replay/:id` - Replay view
-
-## Expanding the ESLint configuration
-
-If you are developing a production application, we recommend updating the configuration to enable type-aware lint rules:
-
-```js
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-
-      // Remove tseslint.configs.recommended and replace with this
-      tseslint.configs.recommendedTypeChecked,
-      // Alternatively, use this for stricter rules
-      tseslint.configs.strictTypeChecked,
-      // Optionally, add this for stylistic rules
-      tseslint.configs.stylisticTypeChecked,
-
-      // Other configs...
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
-
-You can also install [eslint-plugin-react-x](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-x) and [eslint-plugin-react-dom](https://github.com/Rel1cx/eslint-react/tree/main/packages/plugins/eslint-plugin-react-dom) for React-specific lint rules:
-
-```js
-// eslint.config.js
-import reactX from 'eslint-plugin-react-x'
-import reactDom from 'eslint-plugin-react-dom'
-
-export default defineConfig([
-  globalIgnores(['dist']),
-  {
-    files: ['**/*.{ts,tsx}'],
-    extends: [
-      // Other configs...
-      // Enable lint rules for React
-      reactX.configs['recommended-typescript'],
-      // Enable lint rules for React DOM
-      reactDom.configs.recommended,
-    ],
-    languageOptions: {
-      parserOptions: {
-        project: ['./tsconfig.node.json', './tsconfig.app.json'],
-        tsconfigRootDir: import.meta.dirname,
-      },
-      // other options...
-    },
-  },
-])
-```
+Browser targets read the live client tree, so bypass the test cache after
+edits. Review changed visual baselines; don't bulk-accept them.

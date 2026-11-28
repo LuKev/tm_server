@@ -1,10 +1,11 @@
-package main
+package azparity
 
 import (
 	"bytes"
 	"context"
 	"fmt"
 	"math"
+	"math/rand"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -182,7 +183,7 @@ func TestRustArchivedSelfPlay(t *testing.T) {
 				continue
 			}
 			t.Run(fmt.Sprintf("%s_vs_%s_%s", f[0], f[1], ref.SHA256[:12]), func(t *testing.T) {
-				if _, err := replayPositions(archived, nil); err != nil {
+				if err := verifyArchivedTrajectory(archived); err != nil {
 					t.Fatalf("source archive does not replay against Go: %v", err)
 				}
 				compareSetup(t, path, f, archived.Manifest.Seed, true, &archived)
@@ -197,6 +198,37 @@ func TestRustArchivedSelfPlay(t *testing.T) {
 		}
 	}
 	t.Fatalf("incomplete bilateral archive coverage: %d and %d factions in %d games", len(seen[0]), len(seen[1]), games)
+}
+
+func verifyArchivedTrajectory(t az.Trajectory) error {
+	p, err := az.NewBaseGame(t.Manifest.Seed, t.Manifest.Factions[0], t.Manifest.Factions[1])
+	if err != nil {
+		return err
+	}
+	for ply, step := range t.Steps {
+		if p.CanonicalHash().String() != step.StateHash || string(p.DecisionPlayer()) != fmt.Sprintf("p%d", step.DecisionSeat) {
+			return fmt.Errorf("replay state/owner mismatch at ply %d", ply)
+		}
+		actions := p.LegalActions()
+		if len(actions) != len(step.Actions) {
+			return fmt.Errorf("legal action count mismatch at ply %d", ply)
+		}
+		for i, action := range actions {
+			if action.Key() != step.Actions[i].Key() {
+				return fmt.Errorf("legal action identity mismatch at ply %d index %d", ply, i)
+			}
+		}
+		if err := p.Apply(actions[step.ChosenIndex]); err != nil {
+			return err
+		}
+		if p.CanonicalHash().String() != step.NextStateHash {
+			return fmt.Errorf("next state mismatch at ply %d", ply)
+		}
+	}
+	if !p.IsTerminal() || p.CanonicalHash().String() != t.TerminalStateHash {
+		return fmt.Errorf("terminal replay mismatch")
+	}
+	return nil
 }
 
 func cultSlotLimit(spaces int) int {
@@ -984,10 +1016,15 @@ func TestRustFinalScoreMatchesNaturallyCompletedGames(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		_, err = az.GenerateSelfPlay(context.Background(), []*az.GamePosition{position}, []int64{seed}, az.UniformEvaluator{},
-			az.SelfPlayConfig{Search: az.SearchConfig{Simulations: 1}, SearchSeeds: []int64{912 + seed}, EngineCommit: "test"})
-		if err != nil {
-			t.Fatal(err)
+		rng := rand.New(rand.NewSource(912 + seed))
+		for ply := 0; !position.IsTerminal() && ply < 1024; ply++ {
+			actions := position.LegalActions()
+			if len(actions) == 0 {
+				t.Fatalf("no legal actions at ply %d", ply)
+			}
+			if err := position.Apply(actions[rng.Intn(len(actions))]); err != nil {
+				t.Fatal(err)
+			}
 		}
 		if !position.IsTerminal() {
 			t.Fatal("expected a completed game")

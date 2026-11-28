@@ -134,7 +134,7 @@ func TestCanonicalCacheIsImmutableAndInvalidatedByApply(t *testing.T) {
 	if len(actions) == 0 {
 		t.Fatal("fixture has no legal actions")
 	}
-	if err := position.Apply(representativeBenchmarkAction(actions)); err != nil {
+	if err := position.Apply(actions[0]); err != nil {
 		t.Fatal(err)
 	}
 	if position.canonicalReady || position.canonicalRecord != nil || position.cachedHash != (Hash128{}) {

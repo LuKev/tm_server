@@ -11,11 +11,13 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"time"
 
 	"github.com/lukev/tm_server/internal/game"
 	"github.com/lukev/tm_server/internal/models"
 )
+
+// V2 is read only for differential tests against the historical archive.
+const TrajectoryFormatVersion = 2
 
 type TrajectoryManifest struct {
 	FormatVersion    int                   `json:"format_version"`
@@ -57,69 +59,6 @@ type ShardRef struct {
 	Path   string
 	SHA256 string
 	Bytes  int
-}
-
-func WriteTrajectoryShard(directory string, trajectory Trajectory) (ShardRef, error) {
-	if err := validateTrajectory(trajectory); err != nil {
-		return ShardRef{}, err
-	}
-	raw, err := json.Marshal(trajectory)
-	if err != nil {
-		return ShardRef{}, err
-	}
-	var compressed bytes.Buffer
-	writer := gzip.NewWriter(&compressed)
-	writer.Header.ModTime = time.Unix(0, 0)
-	writer.Header.OS = 255
-	if _, err := writer.Write(raw); err != nil {
-		return ShardRef{}, err
-	}
-	if err := writer.Close(); err != nil {
-		return ShardRef{}, err
-	}
-	digest := sha256.Sum256(compressed.Bytes())
-	hash := hex.EncodeToString(digest[:])
-	if err := os.MkdirAll(directory, 0o755); err != nil {
-		return ShardRef{}, err
-	}
-	path := filepath.Join(directory, "trajectory-"+hash+".json.gz")
-	if existing, err := os.ReadFile(path); err == nil {
-		if !bytes.Equal(existing, compressed.Bytes()) {
-			return ShardRef{}, fmt.Errorf("content-addressed shard collision at %s", path)
-		}
-		return ShardRef{Path: path, SHA256: hash, Bytes: len(existing)}, nil
-	} else if !os.IsNotExist(err) {
-		return ShardRef{}, err
-	}
-	temporary, err := os.CreateTemp(directory, ".trajectory-*.tmp")
-	if err != nil {
-		return ShardRef{}, err
-	}
-	temporaryPath := temporary.Name()
-	committed := false
-	defer func() {
-		_ = temporary.Close()
-		if !committed {
-			_ = os.Remove(temporaryPath)
-		}
-	}()
-	if _, err := temporary.Write(compressed.Bytes()); err != nil {
-		return ShardRef{}, err
-	}
-	if err := temporary.Sync(); err != nil {
-		return ShardRef{}, err
-	}
-	if err := temporary.Close(); err != nil {
-		return ShardRef{}, err
-	}
-	if err := os.Rename(temporaryPath, path); err != nil {
-		return ShardRef{}, err
-	}
-	committed = true
-	if err := os.Chmod(path, 0o444); err != nil {
-		return ShardRef{}, err
-	}
-	return ShardRef{Path: path, SHA256: hash, Bytes: compressed.Len()}, nil
 }
 
 func ReadTrajectoryShard(path string) (Trajectory, ShardRef, error) {

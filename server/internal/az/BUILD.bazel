@@ -1,23 +1,19 @@
 load("@io_bazel_rules_go//go:def.bzl", "go_library", "go_test")
-load("@rules_python//python:defs.bzl", "py_binary", "py_library", "py_test")
+load("@rules_python//python:defs.bzl", "py_library", "py_test")
 load("@az_pip//:requirements.bzl", "requirement")
 
 go_library(
     name = "az",
     srcs = [
-        "arena.go",
-        "checkpoint.go",
         "enumerate.go",
-        "inference.go",
-        "inference_batcher.go",
         "mcts.go",
         "position.go",
         "search_action.go",
-        "selfplay.go",
         "setup.go",
         "trajectory.go",
     ],
     importpath = "github.com/lukev/tm_server/internal/az",
+    testonly = True,
     visibility = ["//:__subpackages__"],
     deps = [
         "//internal/game",
@@ -30,18 +26,12 @@ go_library(
 go_test(
     name = "az_test",
     srcs = [
-        "arena_modes_test.go",
-        "arena_test.go",
         "conformance_test.go",
         "contract_test.go",
-        "inference_test.go",
-        "mcts_test.go",
         "oracle_test.go",
-        "performance_benchmark_test.go",
         "position_test.go",
         "rules_clarifications_test.go",
         "search_action_test.go",
-        "trajectory_test.go",
     ],
     embed = [":az"],
     deps = [
@@ -54,6 +44,7 @@ go_test(
 
 py_library(
     name = "python_core",
+    testonly = True,
     visibility = ["//:__pkg__"],
     srcs = [
         "python/__init__.py",
@@ -68,160 +59,6 @@ py_library(
     ],
 )
 
-py_binary(
-    name = "az_transport_probe",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/inference.py", "python/transport_probe.py"],
-    legacy_create_init = 0,
-    main = "python/transport_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "transport_probe_test",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/inference.py", "python/transport_probe.py", "python/transport_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/transport_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_binary(
-    name = "az_inference",
-    srcs = ["python/inference.py"],
-    legacy_create_init = 0,
-    main = "python/inference.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_binary(
-    name = "az_learner",
-    srcs = ["python/learner.py"],
-    legacy_create_init = 0,
-    main = "python/learner.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_binary(
-    name = "az_model_benchmark",
-    srcs = ["python/benchmark.py"],
-    legacy_create_init = 0,
-    main = "python/benchmark.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_binary(
-    name = "az_continuation_probe",
-    srcs = ["python/learner.py", "python/continuation_probe.py"],
-    legacy_create_init = 0,
-    main = "python/continuation_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "continuation_probe_test",
-    srcs = ["python/learner.py", "python/continuation_probe.py", "python/continuation_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/continuation_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_binary(
-    name = "az_optimizer_probe",
-    srcs = ["python/learner.py", "python/optimizer_probe.py"],
-    legacy_create_init = 0,
-    main = "python/optimizer_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_binary(
-    name = "az_policy_fit_probe",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py"],
-    legacy_create_init = 0,
-    main = "python/policy_fit_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "policy_fit_probe_test",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_fit_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/policy_fit_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_binary(
-    name = "az_policy_gate_probe",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_gate_probe.py"],
-    legacy_create_init = 0,
-    main = "python/policy_gate_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "policy_gate_probe_test",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_gate_probe.py", "python/policy_gate_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/policy_gate_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_binary(
-    name = "az_policy_interaction_probe",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_interaction_probe.py"],
-    legacy_create_init = 0,
-    main = "python/policy_interaction_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "policy_interaction_probe_test",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_interaction_probe.py", "python/policy_interaction_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/policy_interaction_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_binary(
-    name = "az_policy_subset_probe",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_subset_probe.py"],
-    legacy_create_init = 0,
-    main = "python/policy_subset_probe.py",
-    visibility = ["//visibility:public"],
-    deps = [":python_core"],
-)
-
-py_test(
-    name = "policy_subset_probe_test",
-    srcs = ["python/learner.py", "python/policy_fit_probe.py", "python/policy_subset_probe.py", "python/policy_subset_probe_test.py"],
-    legacy_create_init = 0,
-    main = "python/policy_subset_probe_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
-py_test(
-    name = "python_encoding_test",
-    srcs = ["python/encoding_audit_test.py"],
-    env = {"PYTHONNOUSERSITE": "1"},
-    legacy_create_init = 0,
-    main = "python/encoding_audit_test.py",
-    deps = [":python_core"],
-    size = "small",
-)
-
 py_test(
     name = "rust_network_parity_test",
     srcs = ["python/rust_network_test.py"],
@@ -231,41 +68,4 @@ py_test(
     main = "python/rust_network_test.py",
     deps = [":python_core"],
     size = "small",
-)
-
-py_test(
-    name = "python_legal_trace_test",
-    srcs = ["python/legal_trace_test.py"],
-    args = ["$(location //cmd/az_fixture:az_fixture)"],
-    data = ["//cmd/az_fixture:az_fixture"],
-    env = {"PYTHONNOUSERSITE": "1"},
-    legacy_create_init = 0,
-    main = "python/legal_trace_test.py",
-    deps = [":python_core"],
-    size = "large",
-    timeout = "moderate",
-)
-
-py_test(
-    name = "python_test",
-    srcs = [
-        "python/benchmark.py",
-        "python/learner.py",
-        "python/model_test.py",
-        "python/optimizer_probe.py",
-    ],
-    args = [
-        "$(location //cmd/az_fixture:az_fixture)",
-        "$(location :az_inference)",
-    ],
-    data = [
-        ":az_inference",
-        "//cmd/az_fixture:az_fixture",
-    ],
-    env = {"PYTHONNOUSERSITE": "1"},
-    legacy_create_init = 0,
-    main = "python/model_test.py",
-    deps = [":python_core"],
-    size = "large",
-    timeout = "moderate",
 )
