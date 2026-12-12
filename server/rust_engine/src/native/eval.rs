@@ -43,18 +43,34 @@ enum AgentWeights {
 
 fn load_agent(agent: &ArenaAgent<'_>) -> Result<(AgentWeights, Digest, Config), String> {
     let budget = agent.simulations;
-    match (agent.mode, agent.checkpoint) {
-        (ArenaMode::Uniform, None) if budget == 0 => Ok((AgentWeights::Uniform,ZERO,config(0,false))),
-        (ArenaMode::Actor | ArenaMode::ActorZero, Some(path)) if budget <= 4096 => {
-            let (actor,id) = super::reinforce::Policy::load(path)?;
-            Ok((AgentWeights::Actor(actor),id,config(budget,false)))
-        }
-        (mode, Some(path)) if matches!(mode,ArenaMode::Search|ArenaMode::ZeroValue|ArenaMode::Policy) && budget <= 4096 && ((budget == 0) == (mode == ArenaMode::Policy)) => {
-            let (net, id) = Checkpoint::load(path)?;
-            Ok((AgentWeights::Network(net),id,config(budget,false)))
-        }
-        _ => Err("search and zero-value require a checkpoint and positive simulation budget; policy requires a checkpoint and zero simulations; uniform requires no checkpoint and zero simulations".into()),
+    use ArenaMode::*;
+    let valid = match agent.mode {
+        Uniform | Policy => budget == 0,
+        Search | ZeroValue => (1..=4096).contains(&budget),
+        Actor | ActorZero => budget <= 4096,
+    };
+    if !valid {
+        return Err(format!(
+            "invalid simulation budget {budget} for {:?}",
+            agent.mode
+        ));
     }
+    let (weights, id) = match (agent.mode, agent.checkpoint) {
+        (Uniform, None) => (AgentWeights::Uniform, ZERO),
+        (Uniform, Some(_)) => {
+            return Err("uniform mode requires '-' instead of a checkpoint".into())
+        }
+        (_, None) => return Err("missing agent checkpoint".into()),
+        (Actor | ActorZero, Some(path)) => {
+            let (actor, id) = super::reinforce::Policy::load(path)?;
+            (AgentWeights::Actor(actor), id)
+        }
+        (Search | ZeroValue | Policy, Some(path)) => {
+            let (net, id) = Checkpoint::load(path)?;
+            (AgentWeights::Network(net), id)
+        }
+    };
+    Ok((weights, id, config(budget, false)))
 }
 
 pub fn arena(

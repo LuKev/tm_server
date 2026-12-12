@@ -39,7 +39,8 @@ impl Encoded {
     }
 }
 
-pub(crate) fn index(h: Hex) -> Option<usize> {
+/// Base-board axial coordinate to row-major cell in the padded neural grid.
+pub fn index(h: Hex) -> Option<usize> {
     let (q, r) = (i32::from(h.0) + 4, i32::from(h.1));
     (q >= 0 && q < WIDTH as i32 && r >= 0 && r < HEIGHT as i32)
         .then(|| r as usize * WIDTH + q as usize)

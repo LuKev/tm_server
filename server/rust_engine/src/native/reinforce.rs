@@ -7,7 +7,7 @@ use crate::position::{Move, NativePosition, Stage};
 use crate::{features, random::Random, Player, Position};
 use std::path::Path;
 
-pub(super) const MAGIC: &[u8; 8] = b"TMPOL001";
+const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
 const LOCAL: &[u8; 8] = b"TMPOL003";
 const TAPE: &[u8; 8] = b"TMPGT001";
@@ -15,11 +15,14 @@ const TAPE: &[u8; 8] = b"TMPGT001";
 // Categorical fields from the canonical move record crossed with its tag.
 // Context fields share statistics across the arguments of the same action.
 // All categories start with exactly the same weight.
-const STRIDE: usize = 1 + 17 + 32 + 4 + 32 + 7 + 9 + 7 + 153;
+const STRIDE: usize = 1 + 17 + 32 + 4 + 32 + 7 + 9 + 7 + features::CELLS;
 const SIZE: usize = 26 * STRIDE;
 const VALUE: usize = 80 + 5 + 4;
 const WITH_VALUE: usize = SIZE + VALUE * 8;
-const LOCAL_STRIDE: usize = 17 * (7 + 9) + 2 * 2 * (8 + 10) + 2 * 7;
+const CONTEXT: usize = 17 * (7 + 9);
+const CELL_KINDS: usize = 8 + 2 * 5;
+const TARGETS: usize = CONTEXT + 2 * 2 * CELL_KINDS;
+const LOCAL_STRIDE: usize = TARGETS + 2 * 7;
 type Row = Vec<usize>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -94,21 +97,24 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
         Stage::Play(g) => (g.rounds().round() as usize, g.home(p.decision_owner())),
     };
     let tile = p.schedule().tiles()[round.saturating_sub(1)] as usize;
-    let amount = if matches!(tag, 2 | 3) {
-        u32::from_le_bytes(b[5..9].try_into().unwrap()).min(31) as usize
+    let targets = features::hexes(a);
+    // The move record carries a quantity instead of a coordinate for burn
+    // and convert. Non-spatial actions have zero-padded coordinates.
+    let (amount, cell) = if matches!(tag, 2 | 3) {
+        (
+            u32::from_le_bytes(b[5..9].try_into().unwrap()).min(31) as usize,
+            0,
+        )
     } else {
-        0
+        (
+            0,
+            features::index(targets[0].unwrap_or(crate::board::Hex(0, 0))).expect("base map cell"),
+        )
     };
-    let cell = if matches!(tag, 2 | 3) {
-        0
-    } else {
-        let q = i16::from_le_bytes([b[5], b[6]]) + 4;
-        let r = i16::from_le_bytes([b[7], b[8]]);
-        (17 * r + q) as usize
-    };
+    let arg = usize::from(b[2].min(16));
     let mut indices = vec![
         base,
-        base + 1 + usize::from(b[2].min(16)),
+        base + 1 + arg,
         base + 18 + usize::from(b[3]),
         base + 50 + usize::from(b[4]),
         base + 54 + amount,
@@ -119,16 +125,15 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
     ];
     if recipe == Recipe::Local {
         let offset = WITH_VALUE + tag * LOCAL_STRIDE;
-        let arg = usize::from(b[2].min(16));
         indices.push(offset + 17 * round + arg);
         indices.push(offset + 17 * (7 + tile) + arg);
         let observer = p.decision_owner();
-        for (slot, h) in features::hexes(a).into_iter().enumerate() {
+        for (slot, h) in targets.into_iter().enumerate() {
             let Some(h) = h else { continue };
             // Share weights across the six directions. Both target slots
             // observe raw terrain, buildings and relative ownership.
             for (j, cell) in std::iter::once(h).chain(h.neighbors()).enumerate() {
-                let base = offset + 17 * 16 + (slot * 2 + usize::from(j != 0)) * 18;
+                let base = offset + CONTEXT + (slot * 2 + usize::from(j != 0)) * CELL_KINDS;
                 let (terrain, building) = match p.stage() {
                     Stage::Setup(s) => (
                         s.terrain().get(&cell),
@@ -146,7 +151,7 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
                     indices.push(base + 8 + 5 * usize::from(o != observer) + k);
                 }
             }
-            indices.push(offset + 17 * 16 + 72 + slot * 7 + usize::from(b[13 + slot]));
+            indices.push(offset + TARGETS + slot * 7 + usize::from(b[13 + slot]));
         }
     }
     indices
