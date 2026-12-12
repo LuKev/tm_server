@@ -14,7 +14,6 @@ use crate::{
     network::Network,
     position::{Move, NativePosition},
     search::{Evaluation, Evaluator, Request},
-    Player, Position,
 };
 
 #[derive(Clone, Copy)]
@@ -23,30 +22,26 @@ enum Model<'a> {
     Uniform,
 }
 
-struct Models<'a>([Model<'a>; 2]);
-
-impl Evaluator<NativePosition> for Models<'_> {
+impl Evaluator<NativePosition> for Model<'_> {
     fn evaluate(
         &mut self,
         requests: &[Request<'_, NativePosition>],
     ) -> Result<Vec<Evaluation>, String> {
         requests
             .iter()
-            .map(
-                |request| match self.0[request.position.decision_owner().index()] {
-                    Model::Network(net, zero_value) => {
-                        let mut e = predict(net, request.position, request.actions)?;
-                        if zero_value {
-                            e.value = 0.0;
-                        }
-                        Ok(e)
+            .map(|request| match *self {
+                Model::Network(net, zero_value) => {
+                    let mut e = predict(net, request.position, request.actions)?;
+                    if zero_value {
+                        e.value = 0.0;
                     }
-                    Model::Uniform => Ok(Evaluation {
-                        logits: vec![0.0; request.actions.len()],
-                        value: 0.0,
-                    }),
-                },
-            )
+                    Ok(e)
+                }
+                Model::Uniform => Ok(Evaluation {
+                    logits: vec![0.0; request.actions.len()],
+                    value: 0.0,
+                }),
+            })
             .collect()
     }
 }
@@ -54,11 +49,4 @@ impl Evaluator<NativePosition> for Models<'_> {
 fn predict(net: &Network, position: &NativePosition, moves: &[Move]) -> Result<Evaluation, String> {
     let x = features::encode(position, moves)?;
     net.forward(&x.spatial, &x.global, &x.rows())
-}
-
-fn model_pair<'a>(candidate: Model<'a>, baseline: Model<'a>, seat: Player) -> Models<'a> {
-    match seat {
-        Player::First => Models([candidate, baseline]),
-        Player::Second => Models([baseline, candidate]),
-    }
 }

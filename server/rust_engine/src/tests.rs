@@ -405,6 +405,50 @@ fn search_backups_use_owners_and_batched_roots_deduplicate_evaluations() {
 }
 
 #[test]
+fn equal_budget_searches_keep_the_root_agent_through_owner_changes() {
+    use crate::self_play::{play_by_owner, Evaluators, Game};
+    use Player::{First, Second};
+    struct Trace<'a>(&'a mut Vec<usize>);
+    impl Evaluator<Graph<'_>> for Trace<'_> {
+        fn evaluate(
+            &mut self,
+            batch: &[Request<'_, Graph<'_>>],
+        ) -> Result<Vec<Evaluation>, String> {
+            self.0.extend(batch.iter().map(|r| r.position.node));
+            Fixed::default().evaluate(batch)
+        }
+    }
+    let config = Config {
+        simulations: 2,
+        c_puct: 1.5,
+        seed: 31,
+        root_noise: None,
+    };
+    let graph = Graph {
+        node: 0,
+        owners: &[First, First, Second, First],
+        edges: &[&[1], &[2], &[3], &[]],
+        first_outcomes: &[None, None, None, Some(Outcome::Win)],
+    };
+    let (mut first, mut second) = (Vec::new(), Vec::new());
+    play_by_owner(
+        &[Game {
+            start: graph,
+            seed: 1,
+        }],
+        [config; 2],
+        0.0,
+        3,
+        Evaluators::ByOwner([Trace(&mut first), Trace(&mut second)]),
+        &|| false,
+    )
+    .unwrap();
+    // Seat one evaluates both continuations into seat two's decision.
+    assert_eq!(first, [0, 1, 2, 1, 2]);
+    assert_eq!(second, [2]);
+}
+
+#[test]
 fn self_play_labels_the_decision_owner_and_rejects_truncation() {
     use crate::self_play::{play, Game};
     let graph = Graph {

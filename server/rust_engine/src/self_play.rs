@@ -110,9 +110,14 @@ pub fn play<P: Position>(
         [config; 2],
         temperature,
         max_plies,
-        evaluator,
+        Evaluators::Shared(evaluator),
         cancelled,
     )
+}
+
+pub(crate) enum Evaluators<'a, E> {
+    Shared(&'a mut E),
+    ByOwner([E; 2]),
 }
 
 pub(crate) fn play_by_owner<P: Position>(
@@ -120,13 +125,14 @@ pub(crate) fn play_by_owner<P: Position>(
     configs: [Config; 2],
     temperature: f64,
     max_plies: usize,
-    evaluator: &mut impl Evaluator<P>,
+    mut evaluators: Evaluators<'_, impl Evaluator<P>>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Vec<Trajectory<P>>, String> {
     if max_plies == 0
         || !temperature.is_finite()
         || temperature < 0.0
         || configs[0].seed != configs[1].seed
+        || (matches!(evaluators, Evaluators::Shared(_)) && configs[0] != configs[1])
     {
         return Err("invalid self-play budget or temperature".into());
     }
@@ -156,25 +162,27 @@ pub(crate) fn play_by_owner<P: Position>(
         }
         let roots: Vec<_> = active.iter().map(|&i| positions[i].clone()).collect();
         let seeds: Vec<_> = active.iter().map(|&i| randoms[i].next_u64()).collect();
-        let results = if configs[0] == configs[1] {
-            search_batch(&roots, configs[0], &seeds, evaluator, cancelled)?
-        } else {
-            // Arena processes one game per model assignment. Keep separate
-            // budgets tied to the decision owner, not to ply parity.
-            roots
+        let results = match &mut evaluators {
+            Evaluators::Shared(evaluator) => {
+                search_batch(&roots, configs[0], &seeds, *evaluator, cancelled)?
+            }
+            // Even with equal budgets, each agent searches the entire tree
+            // with its own network. A change of leaf owner only changes POV.
+            Evaluators::ByOwner(models) => roots
                 .iter()
                 .zip(&seeds)
                 .map(|(root, seed)| {
+                    let owner = root.decision_owner().index();
                     search_batch(
                         std::slice::from_ref(root),
-                        configs[root.decision_owner().index()],
+                        configs[owner],
                         std::slice::from_ref(seed),
-                        evaluator,
+                        &mut models[owner],
                         cancelled,
                     )
                     .map(|mut result| result.pop().expect("one arena root"))
                 })
-                .collect::<Result<_, _>>()?
+                .collect::<Result<_, _>>()?,
         };
         for ((i, position), result) in active.into_iter().zip(roots).zip(results) {
             let probabilities = result.visit_policy(temperature)?;

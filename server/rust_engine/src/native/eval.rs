@@ -1,7 +1,7 @@
 use super::artifact::{Checkpoint, Digest, ZERO};
 use super::replay::Start;
 use super::run::{config, games, Run};
-use super::{model_pair, Model, Models};
+use super::Model;
 use crate::position::{Move, Stage};
 use crate::random::Random;
 use crate::search::{search_batch, Config};
@@ -82,19 +82,20 @@ pub fn arena(
         let mut outcomes = [Outcome::Draw; 2];
         let mut points = [[0; 2]; 2];
         for seat in [Player::First, Player::Second] {
-            let mut evaluator =
-                model_pair(model(&candidate, ca.mode), model(&baseline, ba.mode), seat);
-            let configs = if seat == Player::First {
-                [cc, bc]
-            } else {
-                [bc, cc]
-            };
+            let mut agents = [
+                (cc, model(&candidate, ca.mode)),
+                (bc, model(&baseline, ba.mode)),
+            ];
+            if seat == Player::Second {
+                agents.swap(0, 1);
+            }
+            let configs = agents.map(|(config, _)| config);
             let mut out = self_play::play_by_owner(
                 &games,
                 configs,
                 0.0,
                 max_plies as usize,
-                &mut evaluator,
+                self_play::Evaluators::ByOwner(agents.map(|(_, model)| model)),
                 stop,
             )?;
             let game = out.pop().expect("one game");
@@ -158,7 +159,7 @@ pub fn probe(
     let (cp, _) = Checkpoint::load(&run.weights(cycle))?;
     let root = &sample.position;
     let search = |s, zero| {
-        let mut model = Models([Model::Network(&cp.net, zero); 2]);
+        let mut model = Model::Network(&cp.net, zero);
         let mut result = search_batch(
             std::slice::from_ref(root),
             config(s, false),

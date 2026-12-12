@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use super::artifact::{self, Checkpoint, Digest, ZERO};
 use super::replay::{self, Sample, Start, Unpacked};
-use super::{Model, Models};
+use super::Model;
 use crate::network::{BatchLoss, Network, Optimizer, TrainingRow};
 use crate::random::Random;
 use crate::search::{Config, RootNoise};
@@ -444,7 +444,7 @@ pub(super) fn publish_self_play(
     // Limit the number of simultaneously resident search trees.
     for batch in starts.chunks(8) {
         let games = games(batch)?;
-        let mut model = Models([Model::Network(&cp.net, false); 2]);
+        let mut model = Model::Network(&cp.net, false);
         output.extend(self_play::play(
             &games,
             search,
@@ -575,6 +575,41 @@ mod tests {
             momentum: 0.9,
             weight_decay: 0.0001,
         }
+    }
+
+    #[test]
+    fn one_simulation_opponent_value_cannot_affect_the_searching_player() {
+        use crate::native::{arena, ArenaAgent, ArenaMode};
+        let dir = scratch("arena-isolation");
+        let run = Run::open(&dir, Some(small(39))).unwrap();
+        let weights = run.weights(0);
+        let play = |mode| {
+            arena(
+                [
+                    ArenaAgent {
+                        checkpoint: Some(&weights),
+                        mode: ArenaMode::Search,
+                        simulations: 8,
+                    },
+                    ArenaAgent {
+                        checkpoint: Some(&weights),
+                        mode,
+                        simulations: 1,
+                    },
+                ],
+                55,
+                2,
+                1024,
+                &|| false,
+            )
+            .unwrap()
+        };
+        // One simulation always plays the first selected edge. Its leaf value
+        // cannot affect the opponent's move or leak into our own search.
+        let normal = play(ArenaMode::Search);
+        let zero = play(ArenaMode::ZeroValue);
+        assert_eq!(normal.points, zero.points);
+        assert_eq!(normal.visits, zero.visits);
     }
 
     #[test]
