@@ -5,6 +5,7 @@ use crate::leech::Offer;
 use crate::resources::Cost;
 use crate::rounds::ScoringAction;
 use crate::setup::Faction;
+use std::collections::{HashSet, VecDeque};
 
 #[derive(Clone, Copy)]
 struct Plan {
@@ -21,14 +22,18 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 .any(|&((x, y), _)| (a, b) == (x, y) || (b, a) == (x, y))
     }
 
-    pub fn reachable(&self, seat: P, at: Hex, temporary_shipping: bool) -> bool {
+    fn shipping_range(&self, seat: P, temporary_shipping: bool) -> u8 {
         let faction = self.factions[seat.index()];
-        let shipping = self.level(seat, DevelopmentTrack::Shipping)
+        self.level(seat, DevelopmentTrack::Shipping)
             + u8::from(
                 temporary_shipping
                     && self.rounds.has_card(seat, 1)
                     && !matches!(faction, Faction::Fakirs | Faction::Dwarves),
-            );
+            )
+    }
+
+    pub fn reachable(&self, seat: P, at: Hex, temporary_shipping: bool) -> bool {
+        let shipping = self.shipping_range(seat, temporary_shipping);
         let edges = self.bridge_edges();
         let geometry = crate::board::Board {
             river: &self.river,
@@ -38,6 +43,43 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             s.owner == seat
                 && (self.direct_for(seat, origin, at) || geometry.indirect(origin, at, shipping))
         })
+    }
+
+    // Construction tests each land hex and then several transforms on it.
+    // Flood from all owned land structures together, once per decision.
+    // Only river hexes count against shipping; direct links stay independent.
+    fn construction_reach(&self, seat: P) -> impl Fn(Hex) -> bool + '_ {
+        let limit = self.shipping_range(seat, true);
+        let mut banks = HashSet::new();
+        if limit > 0 {
+            let mut seen = HashSet::new();
+            let mut queue = VecDeque::new();
+            for (&at, s) in &self.structures {
+                if s.owner == seat && !self.river.contains(&at) {
+                    for h in at.neighbors() {
+                        if self.river.contains(&h) && seen.insert(h) {
+                            queue.push_back((h, 1));
+                        }
+                    }
+                }
+            }
+            while let Some((at, depth)) = queue.pop_front() {
+                for h in at.neighbors() {
+                    if !self.river.contains(&h) {
+                        banks.insert(h);
+                    } else if depth < limit && seen.insert(h) {
+                        queue.push_back((h, depth + 1));
+                    }
+                }
+            }
+        }
+        move |at| {
+            banks.contains(&at)
+                || self
+                    .structures
+                    .iter()
+                    .any(|(&origin, s)| s.owner == seat && self.direct_for(seat, origin, at))
+        }
     }
 
     pub(super) fn skip_cost(&self, seat: P, at: Hex) -> Option<Cost> {
@@ -148,7 +190,12 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         }
     }
 
-    fn construction_plan(&self, seat: P, action: ConstructionAction) -> Option<Plan> {
+    fn construction_plan(
+        &self,
+        seat: P,
+        action: ConstructionAction,
+        reachable: impl Fn(Hex) -> bool,
+    ) -> Option<Plan> {
         let faction = self.factions[seat.index()];
         let counts = self.income_context()[seat.index()].buildings;
         let (cost, spades) = match action {
@@ -186,7 +233,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 if terrain == 9 && before != 9 {
                     self.volcano_cost(seat, before)?;
                 }
-                let regular = self.reachable(seat, at, true);
+                let regular = reachable(at);
                 let mut cost = match (regular, skip) {
                     (true, false) => Cost::default(),
                     (false, true) => self.skip_cost(seat, at)?,
@@ -231,6 +278,14 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         let Some(seat) = self.construction_owner() else {
             return Vec::new();
         };
+        self.construction_choices_in(seat, self.construction_reach(seat))
+    }
+
+    fn construction_choices_in(
+        &self,
+        seat: P,
+        reachable: impl Fn(Hex) -> bool,
+    ) -> Vec<ConstructionAction> {
         let home = self.home(seat);
         let mut actions = Vec::new();
         for (&at, &before) in &self.terrain {
@@ -238,7 +293,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 for building in Building::ALL {
                     if owned.owner == seat && owned.kind.upgrade_to(building) {
                         let action = ConstructionAction::Upgrade { at, building };
-                        if self.construction_plan(seat, action).is_some() {
+                        if self.construction_plan(seat, action, &reachable).is_some() {
                             actions.push(action);
                         }
                     }
@@ -248,7 +303,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             if before == 7 {
                 continue;
             }
-            let skip = !self.reachable(seat, at, true);
+            let skip = !reachable(at);
             if skip && self.skip_cost(seat, at).is_none() {
                 continue;
             }
@@ -272,7 +327,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                             build,
                             skip,
                         };
-                        if self.construction_plan(seat, action).is_some() {
+                        if self.construction_plan(seat, action, &reachable).is_some() {
                             actions.push(action);
                         }
                     }
@@ -300,7 +355,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             return Err("no construction window for this seat");
         }
         let plan = self
-            .construction_plan(seat, action)
+            .construction_plan(seat, action, |at| self.reachable(seat, at, true))
             .ok_or("illegal construction")?;
         let mut next = self.clone();
         let p = &mut next.rounds.wallet_mut(seat).resources.power;
@@ -494,5 +549,48 @@ pub(super) fn add_cost(a: Cost, b: Cost) -> Cost {
         workers: a.workers + b.workers,
         priests: a.priests + b.priests,
         power: a.power + b.power,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{rounds::SetupDraw, setup::Setup, Player};
+
+    #[test]
+    fn construction_frontier_matches_single_targets_and_ordered_moves() {
+        let mut ranges = [false; 7];
+        for faction in Faction::ALL {
+            let other = if faction.home() == 3 {
+                Faction::Nomads
+            } else {
+                Faction::Witches
+            };
+            // The second player chooses card zero before the first takes +1 shipping.
+            let mut setup = Setup::new([faction, other], [0, 1, 2, 3, 4]).unwrap();
+            while let Some(owner) = setup.owner() {
+                setup.apply(owner, setup.legal_actions()[0]).unwrap();
+            }
+            let mut g = Game::from_setup(&setup, SetupDraw::sample(41).scoring).unwrap();
+            for p in Player::ALL {
+                loop {
+                    ranges[g.shipping_range(p, true) as usize] = true;
+                    let reachable = g.construction_reach(p);
+                    for &h in g.terrain.keys() {
+                        assert_eq!(reachable(h), g.reachable(p, h, true));
+                    }
+                    assert_eq!(
+                        g.construction_choices_in(p, reachable),
+                        g.construction_choices_in(p, |h| g.reachable(p, h, true))
+                    );
+                    let track = &mut g.development[p.index()];
+                    if track.advance(DevelopmentTrack::Shipping).is_none() {
+                        break;
+                    }
+                    track.free_shipping(g.rounds.wallet_mut(p)).unwrap();
+                }
+            }
+        }
+        assert_eq!(ranges, [true; 7]);
     }
 }
