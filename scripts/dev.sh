@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Run Terra Mystica server (Bazel) and client (Vite) concurrently.
+# Run the Rust server through its public Bazel alias alongside Vite.
 # Usage: ./scripts/dev.sh
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -21,20 +21,22 @@ cleanup() {
     kill "$CLIENT_PID" 2>/dev/null || true
   fi
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap "exit 130" INT
+trap "exit 143" TERM
 
 (
   cd "$ROOT_DIR/server"
-  echo "[server] starting: bazel run //cmd/server:server"
+  echo "starting: bazel run //cmd/server:server"
   exec $STDBUF_CMD bazel run //cmd/server:server
-) | sed -u 's/^/[server] /' &
+) > >(sed -u 's/^/[server] /') &
 SERVER_PID=$!
 
 (
   cd "$ROOT_DIR/client"
-  echo "[client] starting: npm run dev"
+  echo "starting: npm run dev"
   exec $STDBUF_CMD npm run dev
-) | sed -u 's/^/[client] /' &
+) > >(sed -u 's/^/[client] /') &
 CLIENT_PID=$!
 
 echo "[dev] server PID: $SERVER_PID"

@@ -1,4 +1,4 @@
-// Shared client-side types mirroring Go server models in `server/internal/models`
+// Shared client-side types for the Rust server protocol in `server/web`
 
 export enum TerrainType {
   Plains = 0,

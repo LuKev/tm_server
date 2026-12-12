@@ -1,5 +1,5 @@
 // Base game map layout - 113 hexes total
-// Matches server/internal/game/terrain_layout.go
+// Matches server/core/maps.rs
 
 import { TerrainType } from '../types/game.types';
 import type { MapHexData } from '../types/map.types';

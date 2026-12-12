@@ -1,8 +1,8 @@
 # Terra Mystica
 
-A React/TypeScript app and Go server for multiplayer Terra Mystica and replay
-import. The offline, assigned-faction 1v1 AlphaZero engine is separate and runs
-in Rust.
+The React and TypeScript client connects to a Rust server for multiplayer
+Terra Mystica and replay import. The offline 1v1 AlphaZero engine shares
+the [Rust rules library](server/core/) with the server.
 
 From `server/`:
 
@@ -14,6 +14,8 @@ bazel run //:client_dependencies -- run dev
 
 Run the server and client in separate terminals. Open the URL Vite prints.
 
+- [State machines, invariants and verification scope](docs/invariants/README.md)
+- [Rust server and verification](docs/rust-server-migration.md)
 - [Multiplayer and transport](MULTIPLAYER_TM_SPEC.md)
 - [Replay notation](CONCISE_NOTATION_FORMAT.md) and [snapshots](SNAPSHOT_FORMAT.md)
 - [Rust training, recovery, and verification](docs/terra-mystica-rust-migration.md)

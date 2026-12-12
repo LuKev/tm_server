@@ -1,6 +1,6 @@
 # Multiplayer contract
 
-The Go server owns state, action validation and scoring. The browser sends
+The Rust server owns state, action validation and scoring. The browser sends
 intents, displays pending decisions, and renders server updates. The Rust AI
 has a narrower [1v1 rules profile](docs/tm-rules-contract.md).
 
@@ -16,7 +16,7 @@ has a narrower [1v1 rules profile](docs/tm-rules-contract.md).
 - Handle acceptance, structured rejection, and `game_state_update`.
   Resync on stale revisions. Preserve local preview/cancel before sending
   irreversible actions; there is no post-acceptance undo.
-- Wire definitions: [Go websocket client](server/internal/websocket/client.go)
+- See the [WebSocket handler](server/web/main.rs), [action decoder](server/web/actions.rs)
   and [TypeScript action service](client/src/services/actionService.ts).
 
 ## Gameplay
@@ -41,7 +41,7 @@ has a narrower [1v1 rules profile](docs/tm-rules-contract.md).
 
 ## Verification
 
-Use the [client checks](client/README.md) and Bazel Go tests. Browser tests
+Use the [client checks](client/README.md) and Rust tests under `//core/...` and `//web/...`. Browser tests
 exercise both auctions, rejected corrections, reconnects, real setup and play,
 and complete recorded Snellman games with checked final VP. Replay tolerance
 does not define what is legal in live play. The original design and deferred

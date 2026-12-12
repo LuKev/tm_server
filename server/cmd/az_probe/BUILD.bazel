@@ -1,8 +1,0 @@
-load("@io_bazel_rules_go//go:def.bzl", "go_test")
-
-go_test(
-    name = "rust_parity_test",
-    srcs = ["rust_parity_test.go"],
-    data = ["//rust_engine:search_parity_fixture"],
-    deps = ["//internal/az", "//internal/game", "//internal/game/board", "//internal/game/factions", "//internal/models"],
-)

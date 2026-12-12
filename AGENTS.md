@@ -1,6 +1,6 @@
 # Agent instructions
 
-- Use Bazel from `server/`; never use `go test` or `go build`.
+- Build and test Rust targets with Bazel from `server/`.
 - Before shipping any client change, run `bazel test //:client_build_test --test_output=errors`. Railway builds from `client/`; strict TypeScript failures block deployment.
 - Maintain shared `NOTES.md`: capture durable decisions, constraints, gotchas, and follow-ups.
 

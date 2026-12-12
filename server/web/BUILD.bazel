@@ -1,0 +1,42 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
+
+rust_library(
+    name = "protocol",
+    srcs = ["lib.rs","actions.rs","table.rs","play.rs"],
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core:tm_core",
+        "//sessions:sessions",
+        "@web_crates//:serde_json",
+    ],
+)
+
+rust_binary(
+    name = "server",
+    visibility = ["//cmd/server:__pkg__", "//cmd/verify_faction:__pkg__", "//:__pkg__"],
+    srcs = ["main.rs"],
+    edition = "2021",
+    deps = [
+        "//core:tm_core",
+        "//sessions:sessions",
+        ":protocol",
+        "//replay:replay",
+        "@web_crates//:axum",
+        "@web_crates//:serde_json",
+        "@web_crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "web_test",
+    crate = ":server",
+)
+
+rust_binary(
+    name = "scenarios",
+    srcs = ["scenarios.rs"],
+    edition = "2021",
+    visibility = ["//:__pkg__"],
+    deps = [":protocol", "//core:tm_core", "//sessions:sessions", "@web_crates//:serde_json"],
+)

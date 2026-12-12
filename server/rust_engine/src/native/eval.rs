@@ -77,7 +77,7 @@ pub fn arena(
     };
     let mut rng = Random(seed ^ 0xf3cc_8242_cd93_41cc);
     for _ in 0..pairs {
-        let starts = [Start::sample(rng.next())];
+        let starts = [Start::sample(rng.next_u64())];
         let games = games(&starts)?;
         let mut outcomes = [Outcome::Draw; 2];
         let mut points = [[0; 2]; 2];

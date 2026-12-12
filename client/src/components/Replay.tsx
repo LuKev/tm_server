@@ -1,6 +1,6 @@
 import { GamePanel } from './shared/GamePrimitives'
 import { useParams } from 'react-router-dom'
-import { useMemo, useEffect, useState, useCallback } from 'react'
+import { useMemo, useEffect, useState, useCallback, useRef } from 'react'
 import { GameBoard } from './GameBoard/GameBoard'
 import { ScoringTiles } from './GameBoard/ScoringTiles'
 import { TownTiles } from './GameBoard/TownTiles'
@@ -27,7 +27,11 @@ const ResponsiveGridLayout = WidthProvider(Responsive)
 
 export const Replay = (): React.ReactElement => {
     const { gameId } = useParams()
-    const setGameState = useGameStore((state) => state.setGameState)
+    const [owner] = useState(() => Symbol(gameId))
+    const setGameState = useCallback((snapshot: GameState) => {
+        useGameStore.getState().setGameState(snapshot, owner)
+    }, [owner])
+    useEffect(() => useGameStore.getState().enterReplay(owner), [owner])
     const gameState = useGameStore((state) => state.gameState)
 
     // Replay specific state
@@ -38,7 +42,20 @@ export const Replay = (): React.ReactElement => {
     const [isAutoPlaying, setIsAutoPlaying] = useState(false)
     const [autoPlaySpeed] = useState(200) // ms
     const [missingInfo, setMissingInfo] = useState<MissingInfo | null>(null)
-    const [showMissingInfoModal, setShowMissingInfoModal] = useState(false)
+    // Server commands mutate a shared cursor. Acquire synchronously, even before React re-renders.
+    const inFlight = useRef(false)
+    const [busy, setBusy] = useState(false)
+    const run = useCallback(async (command: () => Promise<void>) => {
+        if (inFlight.current || useGameStore.getState().replayOwner !== owner) return
+        inFlight.current = true
+        setBusy(true)
+        try {
+            await command()
+        } finally {
+            inFlight.current = false
+            setBusy(false)
+        }
+    }, [owner])
     const [players, setPlayers] = useState<string[]>([])
 
 
@@ -85,7 +102,8 @@ export const Replay = (): React.ReactElement => {
     } = useGameLayout(numCards, 'replay');
 
     // API Calls
-    const startReplay = useCallback(async (restart = false) => {
+    const load = useCallback(async (restart = false) => {
+        setIsAutoPlaying(false)
         if (!gameId) return
         try {
             const res = await fetch('/api/replay/start', {
@@ -102,6 +120,7 @@ export const Replay = (): React.ReactElement => {
                 missingInfo?: MissingInfo;
             }
 
+            if (!res.ok) throw new Error(await res.text())
             const data = await res.json() as ReplayStartResponse
 
             // Always set players so modal knows how many bonus cards to expect
@@ -109,26 +128,29 @@ export const Replay = (): React.ReactElement => {
 
             if (data.missingInfo) {
                 setMissingInfo(data.missingInfo)
-                setShowMissingInfoModal(true)
                 return
             }
 
+            if (!Number.isSafeInteger(data.totalActions) || !Number.isSafeInteger(data.currentIndex)
+                || data.currentIndex < 0 || data.currentIndex > data.totalActions) {
+                throw new Error('Invalid replay cursor')
+            }
+            const stateRes = await fetch(`/api/replay/state?gameId=${encodeURIComponent(gameId)}`)
+            if (!stateRes.ok) throw new Error(await stateRes.text())
+            const stateData = await stateRes.json() as GameState
+            setMissingInfo(null)
             setCurrentIndex(data.currentIndex)
             setTotalActions(data.totalActions)
             setLogStrings(data.logStrings)
             setLogLocations(data.logLocations)
-            setPlayers(data.players)
-
-            // Fetch initial state
-            const stateRes = await fetch(`/api/replay/state?gameId=${gameId}`)
-            const stateData = await stateRes.json() as GameState
             setGameState(stateData)
         } catch (err) {
             console.error("Failed to start replay:", err)
         }
     }, [gameId, setGameState])
 
-    const handleProvideInfo = useCallback(async (info: unknown) => {
+    const startReplay = useCallback((restart = false) => run(() => load(restart)), [run, load])
+    const handleProvideInfo = (info: unknown): Promise<void> => run(async () => {
         if (!gameId) return
         try {
             const res = await fetch('/api/replay/provide_info', {
@@ -140,19 +162,16 @@ export const Replay = (): React.ReactElement => {
                 console.error("Failed to provide info")
                 return
             }
-            setShowMissingInfoModal(false)
-            setMissingInfo(null)
-            // Restart replay with new info
-            void startReplay()
+            await load()
         } catch (err) {
             console.error("Failed to provide info:", err)
         }
-    }, [gameId, startReplay])
+    })
 
 
 
-    const nextMove = useCallback(async () => {
-        if (!gameId) return
+    const nextMove = useCallback(() => run(async () => {
+        if (!gameId || missingInfo || currentIndex >= totalActions) return
         try {
             const res = await fetch('/api/replay/next', {
                 method: 'POST',
@@ -207,7 +226,6 @@ export const Replay = (): React.ReactElement => {
                     }
 
                     setMissingInfo(newMissingInfo);
-                    setShowMissingInfoModal(true);
                     setIsAutoPlaying(false);
                     return;
                 }
@@ -249,7 +267,6 @@ export const Replay = (): React.ReactElement => {
                     }
 
                     setMissingInfo(newMissingInfo);
-                    setShowMissingInfoModal(true);
                     setIsAutoPlaying(false);
                     return;
                 }
@@ -265,21 +282,22 @@ export const Replay = (): React.ReactElement => {
             console.error("Failed to fetch next move:", err)
             setIsAutoPlaying(false)
         }
-    }, [gameId, setGameState])
+    }), [gameId, setGameState, run, missingInfo, currentIndex, totalActions])
 
     // Auto-play effect
     useEffect(() => {
-        let interval: NodeJS.Timeout
-        if (isAutoPlaying && currentIndex < totalActions) {
-            interval = setInterval(nextMove, autoPlaySpeed)
-        } else if (currentIndex >= totalActions) {
+        if (missingInfo || currentIndex >= totalActions) {
             setIsAutoPlaying(false)
+            return
         }
-        return () => { clearInterval(interval); }
-    }, [isAutoPlaying, currentIndex, totalActions, nextMove, autoPlaySpeed])
+        if (!isAutoPlaying || busy) return
+        const timer = setTimeout(nextMove, autoPlaySpeed)
+        return () => { clearTimeout(timer) }
+    }, [isAutoPlaying, currentIndex, totalActions, nextMove, autoPlaySpeed, busy, missingInfo])
 
-    const jumpTo = useCallback(async (index: number) => {
-        if (!gameId) return
+    const jumpTo = useCallback((index: number) => run(async () => {
+        if (!gameId || missingInfo || !Number.isSafeInteger(index) || index < 0 || index > totalActions) return
+        setIsAutoPlaying(false)
         try {
             const res = await fetch('/api/replay/jump', {
                 method: 'POST',
@@ -293,11 +311,10 @@ export const Replay = (): React.ReactElement => {
             const stateData = await res.json() as GameState
             setGameState(stateData)
             setCurrentIndex(index)
-            setIsAutoPlaying(false) // Stop auto-play on jump
         } catch (err) {
             console.error("Failed to jump:", err)
         }
-    }, [gameId, setGameState])
+    }), [gameId, setGameState, run, missingInfo, totalActions])
 
     const prevMove = useCallback(async () => {
         if (!gameId || currentIndex <= 0) return
@@ -318,6 +335,7 @@ export const Replay = (): React.ReactElement => {
 
                 <div className="flex justify-between items-center mb-4">
                     <ReplayControls
+                        busy={busy}
                         onStart={startReplay}
                         onNext={nextMove}
                         onPrev={prevMove}
@@ -344,8 +362,8 @@ export const Replay = (): React.ReactElement => {
                                     editMissingInfo.BonusCardSelections[round] = selections;
                                 }
                                 setMissingInfo(editMissingInfo);
-                                setShowMissingInfoModal(true);
                             }}
+                            disabled={busy}
                             className="px-4 py-2 bg-yellow-100 hover:bg-yellow-200 rounded text-sm font-medium text-yellow-800 transition-colors"
                         >
                             Edit Pass Tiles
@@ -369,12 +387,12 @@ export const Replay = (): React.ReactElement => {
                 </div>
 
                 <MissingInfoModal
-                    isOpen={showMissingInfoModal}
+                    isOpen={missingInfo !== null}
                     missingInfo={missingInfo}
                     players={players}
                     availableBonusCards={availableBonusCardIds}
                     onSubmit={handleProvideInfo}
-                    onClose={() => { setShowMissingInfoModal(false); }}
+                    onClose={() => { setMissingInfo(null); }}
                 />
 
                 <ResponsiveGridLayout

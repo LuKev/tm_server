@@ -19,10 +19,7 @@ pub struct Layout {
     pub blocks: usize,
 }
 
-pub struct ActionRow<'a> {
-    pub features: &'a [f32],
-    pub cells: [Option<usize>; 2],
-}
+pub use tm_core::features::ActionRow;
 
 pub struct Network {
     layout: Layout,
@@ -286,6 +283,10 @@ impl Network {
             .collect::<Vec<_>>();
         let value_input = [pooled.as_slice(), global].concat();
         let value = head(&value_input, channels, &mut weights).tanh();
+        debug_assert!(
+            weights.is_empty(),
+            "inference must consume the complete layout"
+        );
         if !value.is_finite() || logits.iter().any(|x| !x.is_finite()) {
             return Err("network produced nonfinite outputs".into());
         }

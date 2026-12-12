@@ -45,6 +45,9 @@ impl<P: Position> Trajectory<P> {
         start: &P,
         required_visits: [u32; 2],
     ) -> Result<(), String> {
+        if self.steps.is_empty() {
+            return Err("a trajectory must include at least one decision".into());
+        }
         let mut position = start.clone();
         for (i, step) in self.steps.iter().enumerate() {
             let budget = required_visits[position.decision_owner().index()];
@@ -56,7 +59,8 @@ impl<P: Position> Trajectory<P> {
             }
             let mut legal: Vec<_> = position.legal_actions().iter().map(P::action_key).collect();
             legal.sort();
-            if legal != step.actions.iter().map(P::action_key).collect::<Vec<_>>()
+            if legal.windows(2).any(|pair| pair[0] == pair[1])
+                || legal != step.actions.iter().map(P::action_key).collect::<Vec<_>>()
                 || step.actions.len() != step.visits.len()
                 || step.visits.iter().map(|&n| u64::from(n)).sum::<u64>() != u64::from(budget)
                 || !step
@@ -73,10 +77,16 @@ impl<P: Position> Trajectory<P> {
                 return Err(format!("transition mismatch at step {i}"));
             }
         }
+        let second = match self.first_outcome {
+            Outcome::Win => Outcome::Loss,
+            Outcome::Draw => Outcome::Draw,
+            Outcome::Loss => Outcome::Win,
+        };
         if position.key() != self.terminal.key()
             || position.outcome(Player::First) != Some(self.first_outcome)
             || self.terminal.outcome(Player::First) != Some(self.first_outcome)
-            || position.outcome(Player::Second) != self.terminal.outcome(Player::Second)
+            || position.outcome(Player::Second) != Some(second)
+            || self.terminal.outcome(Player::Second) != Some(second)
         {
             return Err("terminal identity or outcome mismatch".into());
         }
@@ -145,7 +155,7 @@ pub(crate) fn play_by_owner<P: Position>(
             return Err("game exceeded natural-completion ply limit".into());
         }
         let roots: Vec<_> = active.iter().map(|&i| positions[i].clone()).collect();
-        let seeds: Vec<_> = active.iter().map(|&i| randoms[i].next()).collect();
+        let seeds: Vec<_> = active.iter().map(|&i| randoms[i].next_u64()).collect();
         let results = if configs[0] == configs[1] {
             search_batch(&roots, configs[0], &seeds, evaluator, cancelled)?
         } else {

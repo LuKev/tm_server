@@ -1,18 +1,3 @@
-load("@bazel_gazelle//:def.bzl", "gazelle")
-
-# gazelle:prefix github.com/lukev/tm_server
-gazelle(name = "gazelle")
-
-gazelle(
-    name = "gazelle-update-repos",
-    args = [
-        "-from_file=go.mod",
-        "-to_macro=deps.bzl%go_dependencies",
-        "-prune",
-    ],
-    command = "update-repos",
-)
-
 alias(
     name = "run_az_cycles",
     actual = "//rust_engine:tm_az_native",
@@ -57,4 +42,16 @@ sh_binary(
 test_suite(
     name = "az_loop_smoke_test",
     tests = ["//rust_engine:native_smoke_test"],
+)
+
+sh_test(
+    name = "multiplayer_scenarios_test",
+    srcs = ["tools/scenarios.sh"],
+    args = ["$(location //web:scenarios)"],
+    data = ["//web:scenarios"],
+)
+
+sh_binary(
+    name = "check_invariants",
+    srcs = ["tools/check_invariants.sh"],
 )

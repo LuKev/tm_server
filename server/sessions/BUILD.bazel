@@ -1,0 +1,14 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_test")
+
+rust_library(
+    name = "sessions",
+    srcs = glob(["*.rs"]),
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = ["//core:tm_core"],
+)
+
+rust_test(
+    name = "sessions_test",
+    crate = ":sessions",
+)

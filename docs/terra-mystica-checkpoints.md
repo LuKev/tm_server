@@ -57,3 +57,19 @@ Low contains rates .0001/.0003, medium .001/.003, high .01/.03.
 | `seed-55-low` | `51940ccec5dd739f8bfdafd117ce18a204c54be1949cdbf16cdc45105faa5395` |
 | `seed-55-medium` | `c33ddbcf50bd3f2a7d196c70f9dfc7660889ce5895c037d14ab5cf51f59aea29` |
 | `seed-55-high` | `c95294c5e16131ba5daf1861e4e4b8b3a64dc0367c3ac22916b0870f5c034db6` |
+
+## Continual-strength experiment
+
+The Drive folder holds `tm-continual-20261129-runtime.tar.gz` and two
+checkpoint archives per arm (`c0-c2`, `c3-c4`). The pinned binary and all
+eight checkpoint archives matched SHA-256 on download; all four local
+restores passed native verification through cycle 4. Read the experiment's
+`DRIVE-CHECKPOINTS.json` for exact package names, digests and file links.
+The [results archive](https://drive.google.com/file/d/15P_4RPq2kIjDwQmHuwRCftChLN4gA5yG/view?usp=drivesdk) includes
+that receipt and all arena stdout, metrics and audits (verified SHA-256:
+`069e44fce2aedb9ed6a77306cf34600bb115b9c4a983341f18496645da799533`).
+
+Extract the runtime and both archives for a lineage into a fresh directory.
+Run the archived binary with `run SEED_ARM_DIR --cycles 4` to recreate the
+local lease and verify the already complete history, then
+`verify SEED_ARM_DIR` for the game and update counts.

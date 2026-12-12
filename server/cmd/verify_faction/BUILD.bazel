@@ -1,0 +1,22 @@
+load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_test")
+
+rust_binary(
+    name = "verify_faction",
+    srcs = ["main.rs"],
+    edition = "2021",
+    deps = [
+        "@web_crates//:serde_json",
+        "@web_crates//:tungstenite",
+    ],
+)
+
+rust_test(
+    name = "setup_parity_test",
+    crate = ":verify_faction",
+    data = [
+        "//web:server",
+    ],
+    rustc_env = {
+        "RUST_SERVER": "$(rootpath //web:server)",
+    },
+)

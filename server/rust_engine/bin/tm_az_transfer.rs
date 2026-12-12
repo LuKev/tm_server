@@ -134,11 +134,43 @@ fn fit(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn score(args: &[String]) -> Result<(), String> {
+    let [teacher, sha, seed, games, sims, replay, replay_sha, model] = args else {
+        return Err("expected score TEACHER SHA SEED GAMES SIMS SHARD SHARD_SHA MODEL".into());
+    };
+    let teacher_id = digest(sha)?;
+    let budget = ReplayBudget {
+        games: number(games)?,
+        simulations: number(sims)?,
+    };
+    let shard = Shard {
+        seed: number(seed)?,
+        digest: digest(replay_sha)?,
+        path: PathBuf::from(replay),
+    };
+    let (model_id, report) = transfer::score(
+        Path::new(teacher),
+        teacher_id,
+        budget,
+        &shard,
+        Path::new(model),
+    )?;
+    println!(
+        r#"{{"model":"{}","teacher":"{}","replay":"{}","metrics":{}}}"#,
+        hex(model_id),
+        hex(teacher_id),
+        hex(shard.digest),
+        metrics(report)
+    );
+    Ok(())
+}
+
 fn execute(args: &[String]) -> Result<(), String> {
     match args {
         [cmd, rest @ ..] if cmd == "replay" => replay(rest),
         [cmd, rest @ ..] if cmd == "fit" => fit(rest),
-        _ => Err("expected replay or fit".into()),
+        [cmd, rest @ ..] if cmd == "score" => score(rest),
+        _ => Err("expected replay, fit or score".into()),
     }
 }
 

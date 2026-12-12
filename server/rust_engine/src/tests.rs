@@ -436,6 +436,40 @@ fn self_play_labels_the_decision_owner_and_rejects_truncation() {
 }
 
 #[test]
+fn terminal_roots_skip_evaluation_and_are_not_games() {
+    let terminal = Graph {
+        node: 0,
+        owners: &[Player::Second],
+        edges: &[&[]],
+        first_outcomes: &[Some(Outcome::Win)],
+    };
+    let mut evaluator = Fixed::default();
+    let result = search_batch(
+        std::slice::from_ref(&terminal),
+        Config {
+            simulations: 2,
+            c_puct: 1.5,
+            seed: 0,
+            root_noise: None,
+        },
+        &[],
+        &mut evaluator,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(evaluator.rows, 0);
+    assert_eq!(result[0].root_value, -1.0);
+    assert!(result[0].choices.is_empty());
+    let trajectory = crate::self_play::Trajectory {
+        seed: 0,
+        steps: vec![],
+        terminal: terminal.clone(),
+        first_outcome: Outcome::Win,
+    };
+    assert!(trajectory.verify(&terminal, 2).is_err());
+}
+
+#[test]
 fn joint_loss_gradients_match_central_finite_differences() {
     use crate::objective::joint_loss;
     let (logits, visits, value) = ([1.0, -0.5, 0.0], [3, 0, 1], -0.5);

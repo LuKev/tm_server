@@ -6,6 +6,7 @@ import type { GameState, PlayerState } from '../types/game.types';
 interface GameStore {
   // State
   gameState: GameState | null;
+  replayOwner: symbol | null;
   localPlayerId: string | null;
   playerIdsByGame: Record<string, string>;
 
@@ -14,7 +15,8 @@ interface GameStore {
   isMyTurn: () => boolean;
 
   // Actions
-  setGameState: (state: GameState) => void;
+  setGameState: (state: GameState, owner?: symbol) => void;
+  enterReplay: (owner: symbol) => () => void;
   setLocalPlayerId: (id: string) => void;
   bindLocalPlayerToGame: (gameId: string, playerId: string) => void;
   updateGameState: (updater: (draft: GameState) => void) => void;
@@ -28,6 +30,7 @@ export const useGameStore = create<GameStore>()(
     immer((set, get) => ({
       // Initial state
       gameState: null,
+      replayOwner: null,
       localPlayerId: null,
       playerIdsByGame: {},
 
@@ -46,8 +49,16 @@ export const useGameStore = create<GameStore>()(
       },
 
       // Actions
-      setGameState: (gameState) => {
-        set({ gameState });
+      // Only the mounted replay may publish its snapshots. Live sockets use null.
+      enterReplay: (owner) => {
+        set({ replayOwner: owner, gameState: null });
+        return () => {
+          if (get().replayOwner === owner) set({ replayOwner: null, gameState: null });
+        };
+      },
+
+      setGameState: (gameState, owner) => {
+        if (get().replayOwner === (owner ?? null)) set({ gameState });
       },
 
       setLocalPlayerId: (localPlayerId) => {
@@ -63,7 +74,7 @@ export const useGameStore = create<GameStore>()(
 
       updateGameState: (updater) => {
         set((state) => {
-          if (state.gameState) {
+          if (state.gameState && state.replayOwner === null) {
             updater(state.gameState);
           }
         });

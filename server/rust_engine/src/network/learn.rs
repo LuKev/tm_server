@@ -438,12 +438,37 @@ pub struct Optimizer {
     pub learning_rate: f32,
     pub momentum: f32,
     pub weight_decay: f32,
-    pub(crate) velocity: Vec<f32>,
-    pub(crate) updates: u64,
+    history: History,
+}
+
+#[derive(Clone, Debug)]
+enum History {
+    Fresh,
+    Trained {
+        updates: std::num::NonZeroU64,
+        velocity: Vec<f32>,
+    },
 }
 
 impl Optimizer {
     pub fn new(learning_rate: f32, momentum: f32, weight_decay: f32) -> Result<Self, String> {
+        let optimizer = Self {
+            learning_rate,
+            momentum,
+            weight_decay,
+            history: History::Fresh,
+        };
+        optimizer.validate()?;
+        Ok(optimizer)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let Self {
+            learning_rate,
+            momentum,
+            weight_decay,
+            ..
+        } = *self;
         if !learning_rate.is_finite()
             || learning_rate <= 0.0
             || !(0.0..1.0).contains(&momentum)
@@ -452,17 +477,39 @@ impl Optimizer {
         {
             return Err("invalid SGD hyperparameters".into());
         }
-        Ok(Self {
-            learning_rate,
-            momentum,
-            weight_decay,
-            velocity: Vec::new(),
-            updates: 0,
-        })
+        Ok(())
     }
 
     pub fn updates(&self) -> u64 {
-        self.updates
+        match &self.history {
+            History::Fresh => 0,
+            History::Trained { updates, .. } => updates.get(),
+        }
+    }
+
+    pub(crate) fn velocity(&self) -> &[f32] {
+        match &self.history {
+            History::Fresh => &[],
+            History::Trained { velocity, .. } => velocity,
+        }
+    }
+
+    pub(crate) fn restore(
+        mut self,
+        updates: u64,
+        velocity: Vec<f32>,
+        parameters: usize,
+    ) -> Result<Self, String> {
+        self.history = match std::num::NonZeroU64::new(updates) {
+            None if velocity.is_empty() => History::Fresh,
+            Some(updates)
+                if velocity.len() == parameters && velocity.iter().all(|v| v.is_finite()) =>
+            {
+                History::Trained { updates, velocity }
+            }
+            _ => return Err("checkpoint has invalid optimizer state".into()),
+        };
+        Ok(self)
     }
 
     pub fn step(
@@ -470,15 +517,18 @@ impl Optimizer {
         network: &mut Network,
         rows: &[TrainingRow<'_>],
     ) -> Result<BatchLoss, String> {
+        // Hyperparameters are public so callers can change them between steps.
+        self.validate()?;
         if rows.is_empty()
-            || (!self.velocity.is_empty() && self.velocity.len() != network.weights.len())
+            || (!self.velocity().is_empty() && self.velocity().len() != network.weights.len())
         {
             return Err("invalid SGD batch or parameter identity".into());
         }
         let n = rows.len() as f32;
         let updates = self
-            .updates
+            .updates()
             .checked_add(1)
+            .and_then(std::num::NonZeroU64::new)
             .ok_or("learner update counter overflow")?;
         let mut d = vec![0.0; network.weights.len()];
         let mut total = BatchLoss::default();
@@ -487,7 +537,7 @@ impl Optimizer {
             total.policy += loss.policy / f64::from(n);
             total.value += loss.value / f64::from(n);
         }
-        let mut velocity = self.velocity.clone();
+        let mut velocity = self.velocity().to_vec();
         velocity.resize(d.len(), 0.0);
         let mut next = network.weights.clone();
         for ((w, v), g) in next.iter_mut().zip(&mut velocity).zip(d) {
@@ -497,9 +547,60 @@ impl Optimizer {
                 return Err("nonfinite SGD update".into());
             }
         }
-        self.velocity = velocity;
-        self.updates = updates;
+        self.history = History::Trained { updates, velocity };
         network.weights = next;
         Ok(total)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optimizer_history_and_failed_steps_are_atomic() {
+        let fresh = Optimizer::new(0.01, 0.9, 0.0001).unwrap();
+        for (count, velocity) in [(0, vec![0.0]), (1, vec![]), (1, vec![f32::NAN])] {
+            assert!(fresh.clone().restore(count, velocity, 1).is_err());
+        }
+        let mut net = Network::seeded(
+            super::super::Layout {
+                height: 1,
+                width: 1,
+                spatial: 1,
+                global: 1,
+                action: 1,
+                channels: 8,
+                blocks: 0,
+            },
+            42,
+        )
+        .unwrap();
+        let row = TrainingRow {
+            spatial: &[1.0],
+            global: &[0.0],
+            actions: &[ActionRow {
+                features: &[1.0],
+                cells: [None; 2],
+            }],
+            visits: &[1],
+            outcome: Outcome::Draw,
+        };
+        let mut opt = fresh;
+        opt.step(&mut net, std::slice::from_ref(&row)).unwrap();
+        let before = net.weights().to_vec();
+        let velocity = opt.velocity().to_vec();
+        assert_eq!(velocity.len(), before.len());
+        opt.momentum = 1.0;
+        assert!(opt.step(&mut net, std::slice::from_ref(&row)).is_err());
+        opt.momentum = 0.9;
+        let invalid = TrainingRow {
+            visits: &[0],
+            ..row
+        };
+        assert!(opt.step(&mut net, &[row, invalid]).is_err());
+        assert_eq!(opt.updates(), 1);
+        assert_eq!(opt.velocity(), velocity);
+        assert_eq!(net.weights(), before);
     }
 }

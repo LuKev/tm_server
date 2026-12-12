@@ -16,9 +16,9 @@ description: Reduce maintainability debt by consolidating repeated logic and rem
 4. Keep patches reversible and run the tests/lint for each affected behavior.
    Use the [checklist](references/review-checklist.md) before handing off.
 
-Fallback probes (heuristics, not proof):
+From the repository root, use these probes to identify candidates for review.
 
 ```sh
-python3 scripts/find_duplicate_blocks.py --root .
-python3 scripts/find_unused_ts_exports.py --root .
+node skills/reduce-tech-debt/scripts/find_duplicate_blocks.mjs --root .
+node skills/reduce-tech-debt/scripts/find_unused_ts_exports.mjs --root .
 ```

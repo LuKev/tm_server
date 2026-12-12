@@ -33,28 +33,10 @@ repos:
         exclude: 'node_modules|dist'
         pass_filenames: false
 
-  # Go
   - repo: local
     hooks:
-      - id: gofmt
-        name: Go Format
-        entry: gofmt
-        args: ['-w']
+      - id: rustfmt
+        name: Rust Format
+        entry: rustfmt --edition 2021 --config skip_children=true
         language: system
-        files: \.go$
-        exclude: 'bazel-'
-
-      - id: goimports
-        name: Go Imports
-        entry: bash -c 'export PATH=$HOME/go/bin:$PATH && ./scripts/ensure_go_tools.sh && goimports -w "$@"' --
-        language: system
-        files: \.go$
-        exclude: 'bazel-'
-
-      - id: golangci-lint
-        name: golangci-lint
-        entry: bash -c 'export PATH=$HOME/go/bin:$PATH && ./scripts/ensure_go_tools.sh && cd server && golangci-lint run --fix --new-from-rev=HEAD~1'
-        language: system
-        files: \.go$
-        exclude: 'bazel-'
-        pass_filenames: false
+        files: \.rs$

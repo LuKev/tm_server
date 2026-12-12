@@ -131,6 +131,9 @@ pub(super) fn read(path: &Path) -> Result<Vec<u8>, String> {
 }
 
 pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > CAP {
+        return Err("refusing to publish an artifact beyond the reader size bound".into());
+    }
     static TEMP: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().ok_or("missing artifact parent")?;
     let name = path
@@ -229,7 +232,7 @@ impl Checkpoint {
             out.extend(f.to_le_bytes());
         }
         out.extend(self.optimizer.updates().to_le_bytes());
-        for f in self.net.weights().iter().chain(&self.optimizer.velocity) {
+        for f in self.net.weights().iter().chain(self.optimizer.velocity()) {
             out.extend(f.to_le_bytes());
         }
         framed(CHECKPOINT, out)
@@ -241,24 +244,21 @@ impl Checkpoint {
         let cycle = input.word()?;
         let (run, parent, replay) = (input.take()?, input.take()?, input.take()?);
         let layout = features::layout(input.word()? as usize, input.word()? as usize);
-        let mut optimizer = Optimizer::new(input.float()?, input.float()?, input.float()?)?;
-        optimizer.updates = input.long()?;
+        let optimizer = Optimizer::new(input.float()?, input.float()?, input.float()?)?;
+        let updates = input.long()?;
         let n = layout.parameters()?;
-        let expected = if optimizer.updates > 0 { 8 * n } else { 4 * n };
+        let velocities = if updates > 0 { n } else { 0 };
+        let expected = 4 * (n + velocities);
         if input.0.len() != expected {
             return Err("checkpoint weights or optimizer state are incomplete".into());
         }
         let weights = (0..n)
             .map(|_| input.float())
             .collect::<Result<Vec<_>, _>>()?;
-        if optimizer.updates > 0 {
-            optimizer.velocity = (0..n)
-                .map(|_| input.float())
-                .collect::<Result<Vec<_>, _>>()?;
-            if optimizer.velocity.iter().any(|v| !v.is_finite()) {
-                return Err("checkpoint has nonfinite optimizer state".into());
-            }
-        }
+        let velocity = (0..velocities)
+            .map(|_| input.float())
+            .collect::<Result<Vec<_>, _>>()?;
+        let optimizer = optimizer.restore(updates, velocity, n)?;
         input.done()?;
         let net = Network::from_flat(layout, weights)?;
         Ok((

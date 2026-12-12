@@ -4,7 +4,7 @@ The header supplies `Game`, `ScoringTiles`, `BonusCards`, `StartingVPs`,
 and optional `Options`. After `Round N` and `TurnOrder`, actions are
 chronological rows with faction columns separated by `|`. A dot joins one
 player's compound actions; leech responses stay separate. The
-[Go notation package](server/internal/notation) defines parser behavior.
+[Rust notation parser](server/replay/lib.rs) defines parser behavior.
 
 | Action | Notation |
 | --- | --- |
@@ -23,3 +23,19 @@ player's compound actions; leech responses stay separate. The
 Town codes encode the VP: 2 (two cult steps), 4 (shipping), 5 (six coins),
 6 (eight power), 7 (two workers), 8 (one cult step), 9 (priest), 11 (VP only).
 These are replay codes; tolerant import is not a strict move validator.
+
+## Conversion
+
+Run these commands from `server/` with the desired input path.
+
+```sh
+bazel run //replay:convert_to_concise -- --replay game.txt > concise.txt
+bazel run //replay:replay_validator -- concise.txt
+```
+
+Omit `--replay` to combine consecutive actions into a row when reading
+left to right preserves their order. A `# observation INDEX JSON` comment
+records resource totals or resource changes at a zero-based action index.
+Keep these comments for exact ledger playback. Handwritten logs can omit
+them, in which case the replay estimates missing quantities. Validation
+checks parsing, coordinates and playback. It does not prove move legality.

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import './ImportGame.css';
 
@@ -22,10 +22,9 @@ function extractGameId(input: string): string {
     return trimmed;
 }
 
-interface ImportStatus {
-    status: 'idle' | 'loading' | 'error' | 'success';
-    message: string;
-}
+type ImportStatus =
+    | { status: 'idle' | 'loading' | 'error'; message: string }
+    | { status: 'success'; message: string; gameId: string }
 
 export const ImportGame: React.FC = () => {
     const [urlInput, setUrlInput] = useState('');
@@ -34,6 +33,14 @@ export const ImportGame: React.FC = () => {
     const [manualFormat, setManualFormat] = useState<'auto' | 'concise' | 'snellman' | 'bga'>('auto');
     const [importStatus, setImportStatus] = useState<ImportStatus>({ status: 'idle', message: '' });
     const navigate = useNavigate();
+    const busy = importStatus.status === 'loading' || importStatus.status === 'success';
+    useEffect(() => {
+        if (importStatus.status !== 'success') return;
+        const timer = setTimeout(() => {
+            void navigate(`/replay/${encodeURIComponent(importStatus.gameId)}`);
+        }, 500);
+        return () => { clearTimeout(timer); };
+    }, [importStatus, navigate]);
 
     const handleImport = async (): Promise<void> => {
         const gameId = extractGameId(urlInput);
@@ -58,12 +65,8 @@ export const ImportGame: React.FC = () => {
                 throw new Error(errorText || 'Failed to fetch game');
             }
 
-            setImportStatus({ status: 'success', message: 'Game loaded! Redirecting...' });
+            setImportStatus({ status: 'success', gameId, message: 'Game loaded! Redirecting...' });
 
-            // Navigate to replay page
-            setTimeout(() => {
-                void navigate(`/replay/${gameId}`);
-            }, 500);
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Unknown error';
             setImportStatus({ status: 'error', message: `Failed to import game: ${message}` });
@@ -76,7 +79,7 @@ export const ImportGame: React.FC = () => {
             return;
         }
 
-        const gameId = manualGameIdInput.trim() ? extractGameId(manualGameIdInput) : `import-${Date.now()}`;
+        const gameId = manualGameIdInput.trim() ? extractGameId(manualGameIdInput) : `import-${String(Date.now())}`;
         setImportStatus({ status: 'loading', message: 'Parsing log and building replay...' });
 
         try {
@@ -95,10 +98,7 @@ export const ImportGame: React.FC = () => {
                 throw new Error(errorText || 'Failed to import log text');
             }
 
-            setImportStatus({ status: 'success', message: 'Log imported! Redirecting...' });
-            setTimeout(() => {
-                void navigate(`/replay/${gameId}`);
-            }, 500);
+            setImportStatus({ status: 'success', gameId, message: 'Log imported! Redirecting...' });
         } catch (err) {
             const message = err instanceof Error ? err.message : 'Unknown error';
             setImportStatus({ status: 'error', message: `Failed to import log text: ${message}` });
@@ -107,7 +107,7 @@ export const ImportGame: React.FC = () => {
 
 
     const handleKeyDown = (e: React.KeyboardEvent): void => {
-        if (e.key === 'Enter' && importStatus.status !== 'loading') {
+        if (e.key === 'Enter' && !busy) {
             void handleImport();
         }
     };
@@ -128,12 +128,12 @@ export const ImportGame: React.FC = () => {
                         value={urlInput}
                         onChange={(e) => { setUrlInput(e.target.value); }}
                         onKeyDown={handleKeyDown}
-                        disabled={importStatus.status === 'loading'}
+                        disabled={busy}
                     />
                     <button
                         className="import-game-button primary"
                         onClick={() => { void handleImport(); }}
-                        disabled={importStatus.status === 'loading' || !urlInput.trim()}
+                        disabled={busy || !urlInput.trim()}
                     >
                         {importStatus.status === 'loading' ? 'Importing...' : 'Import Game'}
                     </button>
@@ -162,7 +162,7 @@ export const ImportGame: React.FC = () => {
                         placeholder="my-snellman-game-2026"
                         value={manualGameIdInput}
                         onChange={(e) => { setManualGameIdInput(e.target.value); }}
-                        disabled={importStatus.status === 'loading'}
+                        disabled={busy}
                     />
                     <label className="import-game-label">
                         Log format:
@@ -171,7 +171,7 @@ export const ImportGame: React.FC = () => {
                         className="import-game-input import-game-select"
                         value={manualFormat}
                         onChange={(e) => { setManualFormat(e.target.value as 'auto' | 'concise' | 'snellman' | 'bga'); }}
-                        disabled={importStatus.status === 'loading'}
+                        disabled={busy}
                     >
                         <option value="auto">Auto-detect</option>
                         <option value="concise">Concise notation</option>
@@ -186,12 +186,12 @@ export const ImportGame: React.FC = () => {
                         placeholder="Game: Base&#10;ScoringTiles: ...&#10;..."
                         value={manualLogInput}
                         onChange={(e) => { setManualLogInput(e.target.value); }}
-                        disabled={importStatus.status === 'loading'}
+                        disabled={busy}
                     />
                     <button
                         className="import-game-button primary"
                         onClick={() => { void handleImportText(); }}
-                        disabled={importStatus.status === 'loading' || !manualLogInput.trim()}
+                        disabled={busy || !manualLogInput.trim()}
                     >
                         {importStatus.status === 'loading' ? 'Importing...' : 'Import Pasted Log'}
                     </button>

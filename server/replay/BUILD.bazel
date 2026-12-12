@@ -1,0 +1,36 @@
+load("@rules_rust//rust:defs.bzl", "rust_library", "rust_binary", "rust_test")
+
+rust_library(
+    name = "replay",
+    srcs = glob(["*.rs"]),
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//core:tm_core",
+        "//sessions:sessions",
+        "//web:protocol",
+        "@web_crates//:axum",
+        "@web_crates//:regex",
+        "@web_crates//:scraper",
+        "@web_crates//:serde",
+        "@web_crates//:serde_json",
+        "@web_crates//:serde_yaml",
+        "@web_crates//:tokio",
+    ],
+)
+
+rust_test(
+    name = "replay_test",
+    crate = ":replay",
+    deps = ["@web_crates//:reqwest"],
+    data = ["//internal/replay:fixtures", "//internal/notation:concise_log.txt"],
+)
+
+[rust_binary(
+    name = tool,
+    srcs = ["bin/" + tool + ".rs"],
+    crate_root = "bin/" + tool + ".rs",
+    edition = "2021",
+    visibility = ["//visibility:public"],
+    deps = [":replay", "@web_crates//:reqwest", "@web_crates//:serde_json", "@web_crates//:serde_yaml"],
+) for tool in ["bga_test", "convert_to_concise", "replay_validator", "fetch_bga_log", "fetch_snellman_batch"]]

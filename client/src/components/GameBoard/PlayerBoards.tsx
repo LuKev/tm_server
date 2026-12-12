@@ -260,15 +260,11 @@ const PlayerBoard: React.FC<PlayerBoardProps> = ({
     }
     // Check 'faction' (lowercase) fallback
     else if (player.faction) {
-        // The Go struct has json:"faction", so this is the likely path.
-        // However, the embedded BaseFaction fields (like Type) are exported but untagged,
-        // so they serialize as "Type" (uppercase).
+        // Older snapshots may use either capitalization for the nested type.
         if (typeof player.faction === 'object') {
-            // Check for "Type" (uppercase) which comes from Go serialization
             if ('Type' in player.faction) {
                 factionType = (player.faction as { Type: number }).Type;
             }
-            // Check for "type" (lowercase) just in case
             else if ('type' in player.faction) {
                 factionType = (player.faction as { type: FactionType }).type;
             }

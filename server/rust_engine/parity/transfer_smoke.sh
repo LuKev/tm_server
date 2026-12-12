@@ -18,6 +18,14 @@ if "$transfer" replay "$parent" "$id" 222 2 2 "$root/a.native"; then
     exit 1
 fi
 sha() { sed -n 's/.*"sha256":"\([0-9a-f]*\)".*/\1/p' <<<"$1"; }
+a_id=$(sha "$a")
+b_id=$(sha "$b")
+score=$("$transfer" score "$parent" "$id" 220 2 2 "$root/a.native" "$a_id" "$parent")
+grep -q "\"model\":\"$id\",\"teacher\":\"$id\",\"replay\":\"$a_id\",\"metrics\":" <<<"$score"
+if "$transfer" score "$parent" "$id" 220 2 2 "$root/a.native" "$b_id" "$parent"; then
+    echo 'wrong score replay digest accepted' >&2
+    exit 1
+fi
 args=(fit "$parent" "$id" 317 318 1 2 2 0.0001,0.003 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 221 "$(sha "$b")" "$root/b.native")
 fit=$("$transfer" "${args[@]}")
 [[ "$fit" == "$("$transfer" "${args[@]}")" ]]

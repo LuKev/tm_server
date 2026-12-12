@@ -5,9 +5,6 @@ common --enable_workspace
 # Common build options
 build --incompatible_strict_action_env
 
-# Go specific options
-build --@io_bazel_rules_go//go/config:race
-
 # Output options
 build --show_timestamps
 build --color=yes

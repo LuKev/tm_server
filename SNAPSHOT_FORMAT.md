@@ -1,8 +1,7 @@
 # Replay snapshots
 
 Replay imports use a YAML-like snapshot notation. The
-[writer](server/internal/replay/snapshot_generator.go) and
-[parser](server/internal/replay/snapshot_parser.go) define the format.
+[Rust snapshot writer and parser](server/replay/snapshot.rs) define the format.
 
 | Section | Fields |
 | --- | --- |

@@ -114,11 +114,27 @@ impl<A> Edge<A> {
     }
 }
 
+/// Expansion is monotone. Only decision nodes can gain children.
+enum Expansion<A> {
+    Pending,
+    Terminal(crate::Outcome),
+    Decision { value: f32, edges: Vec<Edge<A>> },
+}
+
+impl<A> Expansion<A> {
+    fn value(&self) -> f32 {
+        match self {
+            Self::Pending => unreachable!("backup requires an expanded leaf"),
+            Self::Terminal(outcome) => *outcome as i8 as f32,
+            Self::Decision { value, .. } => *value,
+        }
+    }
+}
+
 struct Node<P: Position> {
     position: P,
     root_seed: u64,
-    value: f32,
-    edges: Option<Vec<Edge<P::Action>>>,
+    expansion: Expansion<P::Action>,
 }
 
 impl<P: Position> Node<P> {
@@ -126,8 +142,7 @@ impl<P: Position> Node<P> {
         Self {
             position,
             root_seed,
-            value: 0.0,
-            edges: None,
+            expansion: Expansion::Pending,
         }
     }
 }
@@ -168,7 +183,9 @@ pub fn search_batch<P: Position>(
         if noise.weight > 0.0 {
             for root in &mut nodes {
                 let mut random = Random(mix_seed(root.root_seed, root.position.key()));
-                let edges = root.edges.as_mut().expect("expanded root");
+                let Expansion::Decision { edges, .. } = &mut root.expansion else {
+                    continue;
+                };
                 if edges.len() < 2 {
                     continue;
                 }
@@ -192,15 +209,12 @@ pub fn search_batch<P: Position>(
         }
         let mut frontiers = Vec::new();
         for i in 0..roots.len() {
-            if nodes[i].edges.as_ref().is_some_and(Vec::is_empty) {
+            if matches!(nodes[i].expansion, Expansion::Terminal(_)) {
                 continue;
             }
             let mut path = Vec::new();
             let mut leaf = i;
-            while let Some(edges) = &nodes[leaf].edges {
-                if edges.is_empty() {
-                    break;
-                }
+            while let Expansion::Decision { edges, .. } = &nodes[leaf].expansion {
                 let scale = f64::from(edges.iter().map(|e| e.visits).sum::<u32>().max(1)).sqrt();
                 let score = |e: &Edge<P::Action>| {
                     e.q() + config.c_puct * e.prior * scale / (1.0 + f64::from(e.visits))
@@ -222,7 +236,10 @@ pub fn search_batch<P: Position>(
                         let child = nodes.len();
                         let seed = nodes[leaf].root_seed;
                         nodes.push(Node::new(position, seed));
-                        nodes[leaf].edges.as_mut().unwrap()[index].child = Some(child);
+                        let Expansion::Decision { edges, .. } = &mut nodes[leaf].expansion else {
+                            unreachable!("only decisions link to children")
+                        };
+                        edges[index].child = Some(child);
                         child
                     }
                 };
@@ -238,14 +255,17 @@ pub fn search_batch<P: Position>(
         expand(&mut nodes, &leaves, &mut cache, evaluator)?;
         for (leaf, path) in frontiers {
             let from = nodes[leaf].position.decision_owner();
-            let value = nodes[leaf].value;
+            let value = nodes[leaf].expansion.value();
             for (parent, edge) in path {
                 let to = nodes[parent].position.decision_owner();
                 let backed = nodes[leaf].position.outcome(to).map_or_else(
                     || perspective(value, from, to),
                     |outcome| outcome as i8 as f32,
                 );
-                let edge = &mut nodes[parent].edges.as_mut().unwrap()[edge];
+                let Expansion::Decision { edges, .. } = &mut nodes[parent].expansion else {
+                    unreachable!("only decision nodes enter a backup path")
+                };
+                let edge = &mut edges[edge];
                 edge.visits += 1;
                 edge.value_sum += f64::from(backed);
             }
@@ -255,9 +275,19 @@ pub fn search_batch<P: Position>(
         .into_iter()
         .take(roots.len())
         .map(|node| {
-            let choices = node
-                .edges
-                .unwrap_or_default()
+            let root_value = node.expansion.value();
+            let edges = match node.expansion {
+                Expansion::Decision { edges, .. } => {
+                    debug_assert_eq!(
+                        edges.iter().map(|e| e.visits).sum::<u32>(),
+                        config.simulations
+                    );
+                    edges
+                }
+                Expansion::Terminal(_) => Vec::new(),
+                Expansion::Pending => unreachable!("root expansion precedes simulation"),
+            };
+            let choices = edges
                 .into_iter()
                 .map(|e| {
                     let q = e.q() as f32;
@@ -272,7 +302,7 @@ pub fn search_batch<P: Position>(
                 .collect();
             ResultAtRoot {
                 choices,
-                root_value: node.value,
+                root_value,
             }
         })
         .collect())
@@ -288,13 +318,12 @@ fn expand<P: Position>(
 ) -> Result<(), String> {
     let mut pending = Vec::new();
     for &i in indices {
-        if nodes[i].edges.is_some() {
+        if !matches!(nodes[i].expansion, Expansion::Pending) {
             continue;
         }
         let p = &nodes[i].position;
         if let Some(value) = p.outcome(p.decision_owner()) {
-            nodes[i].value = value as i8 as f32;
-            nodes[i].edges = Some(Vec::new());
+            nodes[i].expansion = Expansion::Terminal(value);
             continue;
         }
         let mut actions = p.legal_actions();
@@ -346,9 +375,9 @@ fn expand<P: Position>(
             .collect();
         let sum: f64 = weights.iter().sum();
         let node = &mut nodes[i];
-        node.value = evaluation.value;
-        node.edges = Some(
-            actions
+        node.expansion = Expansion::Decision {
+            value: evaluation.value,
+            edges: actions
                 .into_iter()
                 .zip(weights)
                 .zip(key.1)
@@ -361,7 +390,7 @@ fn expand<P: Position>(
                     rank: tie_rank(node.root_seed, key.0, &action_key),
                 })
                 .collect(),
-        );
+        };
     }
     Ok(())
 }

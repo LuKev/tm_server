@@ -28,8 +28,8 @@ impl Start {
         let b = admissible[rng.index(admissible.len())];
         Self {
             factions: [a, b],
-            draw: SetupDraw::sample(rng.next()),
-            seed: rng.next(),
+            draw: SetupDraw::sample(rng.next_u64()),
+            seed: rng.next_u64(),
         }
     }
 

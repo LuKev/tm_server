@@ -93,7 +93,9 @@ impl RunConfig {
 
     fn start(self, cycle: u32) -> Vec<Start> {
         let mut rng = Random(self.seed ^ u64::from(cycle).wrapping_mul(0x5588_c2e3_0abe_f521));
-        (0..self.games).map(|_| Start::sample(rng.next())).collect()
+        (0..self.games)
+            .map(|_| Start::sample(rng.next_u64()))
+            .collect()
     }
 
     fn initial(self, run: Digest) -> Result<Checkpoint, String> {
@@ -112,11 +114,29 @@ impl RunConfig {
     }
 }
 
-pub struct Run {
+/// A writer lock excludes other handles. The mutex also excludes a second
+/// advance through the same handle, including from its progress callback.
+pub struct Writer {
+    _lease: File,
+    active: std::sync::Mutex<()>,
+}
+
+pub(super) struct Reader {
+    _lease: File,
+}
+
+pub struct Run<L = Writer> {
     root: PathBuf,
     conf: RunConfig,
     id: Digest,
-    _lease: File,
+    lease: L,
+}
+
+/// Journal state after validating the last committed checkpoint. A replay
+/// becomes eligible for learning only after full reconstruction.
+enum NextStage {
+    Act,
+    Learn(Unpacked),
 }
 
 #[derive(Debug)]
@@ -180,7 +200,10 @@ impl Run {
             root: root.into(),
             conf,
             id,
-            _lease: lock,
+            lease: Writer {
+                _lease: lock,
+                active: std::sync::Mutex::new(()),
+            },
         };
         if !is_present(&run.weights(0))? {
             if run.highest()? != 0 || is_present(&run.replay(1))? {
@@ -190,7 +213,9 @@ impl Run {
         }
         Ok(run)
     }
+}
 
+impl<L> Run<L> {
     pub(super) fn weights(&self, c: u32) -> PathBuf {
         self.root.join(format!("weights-{c:06}.native"))
     }
@@ -293,27 +318,39 @@ impl Run {
         Ok((result.expect("nonempty checkpoint chain"), chain))
     }
 
+    fn next_stage(&self, cycle: u32, parent: Digest) -> Result<NextStage, String> {
+        if is_present(&self.replay(cycle))? {
+            Ok(NextStage::Learn(self.load_replay(cycle, parent)?))
+        } else {
+            Ok(NextStage::Act)
+        }
+    }
+}
+
+impl Run {
     fn ensure_actor(
         &self,
         cp: &Checkpoint,
         parent: Digest,
         stop: &dyn Fn() -> bool,
-    ) -> Result<Unpacked, String> {
+    ) -> Result<(Unpacked, bool), String> {
         let cycle = cp.cycle + 1;
-        let path = self.replay(cycle);
-        if !is_present(&path)? {
-            let starts = self.conf.start(cycle);
-            publish_self_play(
-                &path,
-                cp,
-                parent,
-                &starts,
-                self.conf.simulations,
-                self.conf.max_plies,
-                stop,
-            )?;
+        match self.next_stage(cycle, parent)? {
+            NextStage::Learn(replay) => Ok((replay, true)),
+            NextStage::Act => {
+                let starts = self.conf.start(cycle);
+                publish_self_play(
+                    &self.replay(cycle),
+                    cp,
+                    parent,
+                    &starts,
+                    self.conf.simulations,
+                    self.conf.max_plies,
+                    stop,
+                )?;
+                Ok((self.load_replay(cycle, parent)?, false))
+            }
         }
-        self.load_replay(cycle, parent)
     }
 
     /// Run through the requested total cycle count (not that many more cycles).
@@ -326,6 +363,11 @@ impl Run {
         if target > 1_000_000 {
             return Err("too many native cycles".into());
         }
+        let _guard = self
+            .lease
+            .active
+            .try_lock()
+            .map_err(|_| "native run already advancing or interrupted")?;
         let (mut cp, mut chain) = self.load_chain()?;
         if cp.cycle >= target {
             return Ok(cp.cycle);
@@ -336,9 +378,8 @@ impl Run {
             }
             let cycle = cp.cycle + 1;
             let parent = *chain.last().unwrap();
-            let reused_replay = is_present(&self.replay(cycle))?;
             let acting = Instant::now();
-            let newest = self.ensure_actor(&cp, parent, stop)?;
+            let (newest, reused_replay) = self.ensure_actor(&cp, parent, stop)?;
             let replay_time = acting.elapsed();
             let learning = Instant::now();
             let positions = newest.samples.len();
@@ -479,14 +520,9 @@ pub struct Verification {
 pub fn verify(root: &Path) -> Result<Verification, String> {
     let run = Run::open_reader(root)?;
     let (cp, chain) = run.load_chain()?;
-    let pending_positions = if is_present(&run.replay(cp.cycle + 1))? {
-        Some(
-            run.load_replay(cp.cycle + 1, *chain.last().unwrap())?
-                .samples
-                .len(),
-        )
-    } else {
-        None
+    let pending_positions = match run.next_stage(cp.cycle + 1, *chain.last().unwrap())? {
+        NextStage::Act => None,
+        NextStage::Learn(replay) => Some(replay.samples.len()),
     };
     Ok(Verification {
         cycles: cp.cycle,
@@ -497,18 +533,18 @@ pub fn verify(root: &Path) -> Result<Verification, String> {
 }
 
 impl Run {
-    pub(super) fn open_reader(root: &Path) -> Result<Self, String> {
+    pub(super) fn open_reader(root: &Path) -> Result<Run<Reader>, String> {
         let (conf, id) =
             RunConfig::read(&artifact::read(&root.join("run.native"))?, runtime_id()?)?;
         let lease = File::open(root.join(".native.lock")).map_err(artifact::err)?;
         lease
             .try_lock_shared()
             .map_err(|e| format!("cannot acquire native reader lease: {e}"))?;
-        Ok(Self {
+        Ok(Run {
             root: root.into(),
             conf,
             id,
-            _lease: lease,
+            lease: Reader { _lease: lease },
         })
     }
 }
@@ -548,6 +584,17 @@ mod tests {
         let run = Run::open(&dir, Some(config)).unwrap();
         assert!(Run::open(&dir, None).is_err());
         assert!(verify(&dir).is_err());
+        let nested = || {
+            assert!(run
+                .advance(0, &|| false, |_| {})
+                .unwrap_err()
+                .contains("already advancing"));
+            true
+        };
+        assert!(run
+            .advance(1, &nested, |_| unreachable!())
+            .unwrap_err()
+            .contains("cancelled"));
         let parent = run.load_chain().unwrap();
         assert!(run.ensure_actor(&parent.0, parent.1[0], &|| true).is_err());
         assert!(!run.replay(1).exists());

@@ -6,7 +6,7 @@ export function PowerSpadeControls({ controller, cost, formatHex, terrainChoices
   cost: number
   controller: ReturnType<typeof usePowerSpadeDraft>
   formatHex: (hex: { q: number; r: number }) => string
-  terrainChoices: Array<{ id: TerrainType; name: string }>
+  terrainChoices: { id: TerrainType; name: string }[]
   canSkip: boolean
   onCancel: () => void
 }): React.ReactElement | null {
@@ -21,7 +21,7 @@ export function PowerSpadeControls({ controller, cost, formatHex, terrainChoices
         if (slot === 'second' && draft.actionType !== PowerActionType.DoubleSpade) return null
         const target = draft[slot]
         return <div key={slot} className="space-y-2">
-          <button type="button" data-testid={`power-spade-${slot}-target`} aria-pressed={draft.choosing === slot}
+          <button type="button" data-testid={`power-spade-${slot}-target`} disabled={slot === 'second' && !draft.first} aria-pressed={draft.choosing === slot}
             onClick={() => { edit({ choosing: slot }); }}>
             {slot === 'first' ? 'First' : 'Second'} target: {target ? formatHex(target.hex) : 'choose on board'}
           </button>
@@ -48,7 +48,7 @@ export function PowerSpadeControls({ controller, cost, formatHex, terrainChoices
     {draft.error && <p role="alert">{draft.error}</p>}
     <div className="flex gap-2">
       <button type="button" data-testid="hex-action-cancel" onClick={onCancel}>Cancel</button>
-      <ActionButton data-testid="hex-action-submit" onClick={controller.submit}>{busy ? 'Submitting…' : draft.first ? 'Submit' : 'Claim and forfeit spades'}</ActionButton>
+      <ActionButton data-testid="hex-action-submit" onClick={() => { controller.submit() }}>{busy ? 'Submitting…' : draft.first ? 'Submit' : 'Claim and forfeit spades'}</ActionButton>
     </div>
   </fieldset>
 }

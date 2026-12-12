@@ -44,7 +44,7 @@ export const EndGameScoring: React.FC<EndGameScoringProps> = ({ gameState }) => 
             return f ? f.name : "Unknown";
         }
 
-        // Handle object with Type (from Go serialization)
+        // Older snapshots use a capitalized Type field.
         if (typeof factionRaw === 'object' && 'Type' in factionRaw) {
             const type = (factionRaw as { Type: number }).Type;
             const f = FACTIONS.find(f => f.id === (type as FactionType));

@@ -17,13 +17,15 @@ seed Rust runs. See [the archive index](terra-mystica-experiment-history.md).
    rates at one exposure, same model and self-play, splits by whole game.
    The [six-rate screen](terra-mystica-learning-rate.md) also failed:
    a larger step alone barely moved policy KL and high rates damaged value.
-   Isolate the joint policy/value update before another full training run.
-4. **Prove strength.** Test the selected child versus its own parent at
-   identical search budgets on unseen seat-swapped starts. Report both
-   lineages and paired uncertainty separately. Then test multiple cycles of
-   continual pure self-play and replicate on fresh runs. Keep a separate
-   final confirmation suite; evaluation selects experiments, not each
-   self-play checkpoint.
+   Plot KL and value error to help diagnose the learner, without using a
+   fixed loss cutoff to decide whether to measure strength.
+4. **Prove strength.** The [continual checkpoint experiment](terra-mystica-continual-strength.md)
+   finished 1,024 seat-swapped arena games at identical search budgets. The
+   learning gain did not replicate; one candidate regressed despite lower
+   value MSE. Isolate policy versus value effects on the frozen regressions
+   before spending on another large run.
+   Keep a separate final confirmation suite; evaluation measures progress,
+   it does not gate the checkpoints used for self-play.
 5. **Scale after strength.** Profile complete training cycles; compare
    larger models or deeper self-play at equal training compute and common
    evaluation budgets. Keep a larger model only if it buys strength per

@@ -1,6 +1,7 @@
 import React from 'react';
 
 interface ReplayControlsProps {
+    busy: boolean;
     onStart: (restart?: boolean) => void;
     onNext: () => void;
     onPrev: () => void;
@@ -12,6 +13,7 @@ interface ReplayControlsProps {
 }
 
 export const ReplayControls: React.FC<ReplayControlsProps> = ({
+    busy,
     onStart,
     onNext,
     onPrev,
@@ -35,6 +37,7 @@ export const ReplayControls: React.FC<ReplayControlsProps> = ({
 
             <div className="flex gap-2">
                 <button
+                    disabled={busy}
                     onClick={() => { onStart(true); }}
                     className="px-4 py-2 bg-green-600 hover:bg-green-700 text-white rounded font-medium transition-colors"
                 >
@@ -43,7 +46,7 @@ export const ReplayControls: React.FC<ReplayControlsProps> = ({
 
                 <button
                     onClick={onPrev}
-                    disabled={isAutoPlaying || currentIndex <= 0}
+                    disabled={busy || isAutoPlaying || currentIndex <= 0}
                     className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                     Back
@@ -51,7 +54,7 @@ export const ReplayControls: React.FC<ReplayControlsProps> = ({
 
                 <button
                     onClick={onNext}
-                    disabled={isAutoPlaying || currentIndex >= totalActions}
+                    disabled={busy || isAutoPlaying || currentIndex >= totalActions}
                     className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded font-medium transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
                 >
                     Next
@@ -59,7 +62,7 @@ export const ReplayControls: React.FC<ReplayControlsProps> = ({
 
                 <button
                     onClick={onToggleAutoPlay}
-                    disabled={currentIndex >= totalActions}
+                    disabled={(!isAutoPlaying && busy) || currentIndex >= totalActions}
                     className={`px-4 py-2 rounded font-medium transition-colors text-white ${isAutoPlaying
                         ? 'bg-red-500 hover:bg-red-600'
                         : 'bg-purple-600 hover:bg-purple-700'
@@ -69,7 +72,7 @@ export const ReplayControls: React.FC<ReplayControlsProps> = ({
                 </button>
 
                 <button
-                    onClick={() => { window.open(`/api/replay/snapshot?gameId=${gameId}`, '_blank'); }}
+                    onClick={() => { window.open(`/api/replay/snapshot?gameId=${encodeURIComponent(gameId)}`, '_blank'); }}
                     className="px-4 py-2 bg-gray-600 hover:bg-gray-700 text-white rounded font-medium transition-colors"
                 >
                     Export Snapshot

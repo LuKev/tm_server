@@ -16,6 +16,7 @@ async function openGame(page: Page, state = makeBaseGameState()): Promise<void> 
 test('two-spade draft is atomic, ignores duplicate submit, and survives rejection', async ({ page }) => {
   await openGame(page)
   await page.getByTestId(`power-action-${String(PowerActionType.DoubleSpade)}`).click()
+  await expect(page.getByTestId('power-spade-second-target')).toBeDisabled()
   await clickHex(page, 1, 0)
   await page.getByTestId('hex-action-mode').selectOption('transform_only')
   await page.getByTestId('power-spade-second-target').click()
@@ -218,4 +219,17 @@ test('Yetis power discount is consistent on the tile and draft', async ({ page }
   await expect(action).toHaveAccessibleName(/5 power/)
   await action.click()
   await expect(page.locator('.power-spade-draft')).toContainText('5 power to claim')
+})
+
+test('a spade receipt survives a following snapshot in the same render', async ({ page }) => {
+  await openGame(page)
+  await page.getByTestId('power-action-4').click()
+  await clickHex(page, 1, 0)
+  await page.getByTestId('hex-action-submit').click()
+  await page.evaluate(state => {
+    const sent = window.__tmE2E?.sent.at(-1) as { payload: { actionId: string } }
+    window.__tmE2E?.emit({ type: 'action_accepted', payload: { actionId: sent.payload.actionId } })
+    window.__tmE2E?.emit({ type: 'game_state_update', payload: state })
+  }, makeBaseGameState())
+  await expect(page.locator('.power-spade-draft')).toHaveCount(0)
 })

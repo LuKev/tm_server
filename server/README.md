@@ -1,16 +1,17 @@
-# Server
+# Rust server
 
-From this directory:
+Run these commands from `server/` with Bazelisk.
 
 ```sh
 bazel run //cmd/server:server
-bazel test //internal/... //cmd/... --test_output=errors
+bazel test //core:all //sessions:all //web:all //replay:all //cmd/... //:multiplayer_scenarios_test --test_output=errors
 ```
 
-The Go multiplayer server defaults to port 8080. `/api/ws` is the websocket
-endpoint; `/health` is the health check. Rules live in `internal/game`;
-`internal/websocket` handles sessions and actions, and `internal/notation`
-and `internal/replay` handle imports.
+The server listens on port 8080 by default. Set `PORT` to a port or a
+host and port. The health check is `/health`, the WebSocket endpoint is
+`/api/ws`, and replay routes are under `/api/replay`.
 
-The offline Rust engine uses `//:run_az_cycles`. See the
+The [server guide](../docs/rust-server-migration.md) describes the shared
+rules, live sessions, replay tools and regression tests. For offline
+self-play, use `//:run_az_cycles` and the
 [training and recovery guide](../docs/terra-mystica-rust-migration.md).

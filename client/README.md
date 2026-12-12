@@ -1,6 +1,6 @@
 # Client
 
-React, TypeScript, Vite, and Zustand. The Go server owns live game state and
+React, TypeScript, Vite, and Zustand. The Rust server owns live game state and
 validates actions. `GameBoard/` and `CultTracks/` render the board and cult
 positions; `WebSocketContext.tsx` handles transport.
 

@@ -7,7 +7,10 @@ interface WebSocketMessage {
   payload?: unknown
 }
 
+type ActionListener = (message: WebSocketMessage) => void
+
 interface WebSocketContextType {
+  onActionResult: (listener: ActionListener) => () => void
   isConnected: boolean
   connectionGeneration: number
   sendMessage: (message: unknown) => void
@@ -37,14 +40,20 @@ type TestWebSocketWindow = Window & {
 }
 
 const websocketURL = (location: Location, configuredAPIURL?: string): string => {
-  const baseURL = configuredAPIURL?.trim() || location.origin
+  const configured = configuredAPIURL?.trim()
+  const baseURL = configured === '' ? location.origin : configured ?? location.origin
   const url = new URL('/api/ws', baseURL)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   return url.toString()
 }
 
 export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }) => {
-  const [isConnected, setIsConnected] = useState(false)
+  // Receipts are events. Two consecutive frames can share one React render.
+  const listeners = useRef(new Set<ActionListener>())
+  const onActionResult = useCallback((listener: ActionListener) => {
+    listeners.current.add(listener)
+    return () => { listeners.current.delete(listener) }
+  }, [])
   const [connectionGeneration, setConnectionGeneration] = useState(0)
   const [lastMessage, setLastMessage] = useState<unknown>(null)
   const [connectionStatus, setConnectionStatus] = useState<'connecting' | 'connected' | 'disconnected' | 'error'>('disconnected')
@@ -68,7 +77,7 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }
       const payload = typeof message === 'string' ? message : JSON.stringify(message)
       ws.send(payload)
     }
-    testWindow.__TM_TEST_CLOSE_WEBSOCKET__ = import.meta.env.VITE_ENABLE_TEST_HOOKS === '1' ? () => ws.close() : undefined
+    testWindow.__TM_TEST_CLOSE_WEBSOCKET__ = import.meta.env.VITE_ENABLE_TEST_HOOKS === '1' ? () => { ws.close(); } : undefined
   }, [])
 
   const connect = useCallback(() => {
@@ -89,12 +98,12 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }
 
     ws.onopen = () => {
       if (wsRef.current !== ws) return
-      setIsConnected(true)
       setConnectionGeneration((generation) => generation + 1)
       setConnectionStatus('connected')
     }
 
     ws.onmessage = (event) => {
+      if (wsRef.current !== ws) return
       try {
         const payload = typeof event.data === 'string' ? event.data : ''
         const data = JSON.parse(payload) as WebSocketMessage
@@ -104,6 +113,9 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }
           useGameStore.getState().setGameState(data.payload as GameState)
         }
 
+        if (data.type === 'action_accepted' || data.type === 'action_rejected') {
+          listeners.current.forEach(listener => { listener(data) })
+        }
         setLastMessage(data)
       } catch {
         // If not JSON, treat as plain text
@@ -119,7 +131,6 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }
     ws.onclose = () => {
       if (wsRef.current !== ws) return
       wsRef.current = null
-      setIsConnected(false)
       setConnectionStatus('disconnected')
       installTestHooks(null)
 
@@ -157,7 +168,7 @@ export const WebSocketProvider: React.FC<WebSocketProviderProps> = ({ children }
   }, [connect, installTestHooks])
 
   return (
-    <WebSocketContext.Provider value={{ isConnected, connectionGeneration, sendMessage, lastMessage, connectionStatus }}>
+    <WebSocketContext.Provider value={{ onActionResult, isConnected: connectionStatus === 'connected', connectionGeneration, sendMessage, lastMessage, connectionStatus }}>
       {children}
     </WebSocketContext.Provider>
   )

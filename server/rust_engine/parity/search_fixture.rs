@@ -1,5 +1,4 @@
-//! Test-only adapter. The Go search records the explored rules graph and the
-//! evaluator responses. Rust independently traverses that same graph.
+//! Test adapter for recorded rules traces and search graphs with fixed evaluator responses.
 
 use engine::search::{search_batch, Config, Evaluation, Evaluator, Request};
 use engine::{Outcome, Player, Position};
@@ -356,7 +355,7 @@ fn score_fixture(mut fields: std::str::SplitWhitespace<'_>) -> Result<(), String
     }
     inputs[0].buildings = &buildings[0];
     inputs[1].buildings = &buildings[1];
-    for score in score(
+    for score in score::<2>(
         &Board {
             river: &river,
             bridges: &bridges,
@@ -546,10 +545,14 @@ fn game_fixture(
                 game.town_buildings().contains(&h)
             );
         }
-        let choices: std::collections::BTreeMap<_, _> = game
-            .choices()
-            .into_iter()
+        let legal = game.choices();
+        let choices: std::collections::BTreeMap<_, _> = legal
+            .iter()
+            .copied()
             .map(|action| {
+                game.clone()
+                    .apply(owner, action)
+                    .map_err(|err| format!("offered illegal action {action:?}: {err}"))?;
                 let native = engine::position::Move::Play(action);
                 assert_eq!(
                     engine::position::Move::from_bytes(native.bytes()),
@@ -624,6 +627,9 @@ fn game_fixture(
                             }
                         }
                     },
+                    Action::Variant(_) | Action::PowerWithCoins(_) => {
+                        panic!("unexpected expansion action in base game")
+                    }
                     Action::Special(a) => {
                         let id = a.kind();
                         match a {
@@ -643,9 +649,10 @@ fn game_fixture(
                         }
                     }
                 };
-                (key, action)
+                Ok::<_, String>((key, action))
             })
-            .collect();
+            .collect::<Result<_, _>>()?;
+        assert_eq!(choices.len(), legal.len(), "duplicate legal action keys");
         for key in choices.keys() {
             println!("choice {key}");
         }

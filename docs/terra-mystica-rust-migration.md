@@ -2,9 +2,9 @@
 
 `//:run_az_cycles` runs assigned-faction base 1v1 in Rust: rules, encoding,
 hex-CNN, PUCT, self-play, replay verification, SGD, recovery, arena and an
-exact endgame diagnostic. The Go web server is separate. Go and PyTorch
-remain only as differential test references; their checkpoints and replay
-are not native training inputs.
+exact endgame diagnostic. The web server and the offline engine use the
+same Rust rules core. The offline engine uses its own versioned native
+checkpoints and replay files.
 
 The implementation follows [AlphaZero, arXiv:1712.01815v1](../paper.pdf),
 especially its algorithm and equation (1): one policy/value network, root
@@ -54,30 +54,26 @@ and hashes. Scratch files and evaluation artifacts never enter self-play.
 bazel test -c opt //rust_engine:engine_test //rust_engine:formal_test \
   //:az_loop_smoke_test //rust_engine:main_model_smoke_test \
   //rust_engine:main_budget_acceptance_test //rust_engine:transfer_smoke_test \
-  //cmd/az_probe:rust_parity_test //internal/az:rust_network_parity_test \
+  //rust_engine:rules_parity_test //rust_engine:network_parity_test \
   --test_output=errors
 ```
 
-The paired reference tests check PUCT visits and values, full rule traces,
-all 14 faction setups and economy, and terminal scores. PyTorch compares
-logits, values, gradients and two SGD steps on shared tensors at small and
-main sizes. This tests math, not independent encoder correctness. The
-end-to-end tests check natural completion, byte-identical interrupted recovery,
-invalid runtime/replay rejection, and same-seed paired evaluation.
+The [reference fixtures](../server/rust_engine/parity/fixtures/README.md)
+preserve independent expected results. The Rust rules test compares PUCT
+visits and values, full rule traces, setup and economy for all 14 base
+factions, and terminal scores. This includes 19 archived games covering
+each faction in both seats. Run just that corpus with
+`bazel test //rust_engine:rules_parity_test --test_arg=archived_self_play_games`.
 
-Bazel pins TLC 1.7.3; point `JAVA_HOME` to JDK 17 if the launcher needs it.
-Nine bounded models check search, power, replay, cult, setup, rounds,
-construction, checkpoint sequencing, and cult slots. The broken construction
-variant must supply a counterexample. This is not a refinement proof of Rust.
+The network test compares logits, values, gradients and two SGD updates to
+PyTorch outputs at both model sizes. It exercises the network math on shared
+input tensors. The native encoder has a separate feature schema.
+The end-to-end tests check natural completion, byte-identical interrupted
+recovery, invalid runtime/replay rejection and same-seed paired evaluation.
 
-To recheck the 19-game archived parity corpus without modifying it:
-
-```sh
-archive="$PWD/../artifacts/az/r5-budget-comparison-20261014"
-bazel test -c opt //cmd/az_probe:rust_parity_test --test_strategy=standalone \
-  --test_arg=-test.run=TestRustArchivedSelfPlay --test_arg=-test.v \
-  --test_env=TM_RUST_ARCHIVE_DIRS="$archive/seed-44-arm-A/replay/cycle-1:$archive/seed-55-arm-A/replay/cycle-1"
-```
+Bazel pins EveryState for the bounded models and keeps TLC as a manual
+cross-check. See the [contract register](invariants/README.md) for the
+model bounds, expected counterexamples and implementation assumptions.
 
 The port and smoke tests do not prove playing strength. Follow the
 [roadmap](terra-mystica-1v1-remediation-plan.md) and

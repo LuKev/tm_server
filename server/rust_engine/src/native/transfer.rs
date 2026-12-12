@@ -57,7 +57,7 @@ fn load_parent(path: &Path, expected: Digest) -> Result<Checkpoint, String> {
 
 fn starts(seed: u64, games: u32) -> Vec<Start> {
     let mut random = Random(seed);
-    (0..games).map(|_| Start::sample(random.next())).collect()
+    (0..games).map(|_| Start::sample(random.next_u64())).collect()
 }
 
 fn read_shard(
@@ -123,6 +123,35 @@ pub struct FoldMetrics {
     pub nonforced: usize,
     pub policy_kl: f64,
     pub value_mse: f64,
+}
+
+/// Score a checkpoint on authenticated, frozen self-play. Never trains or writes.
+pub fn score(
+    teacher: &Path,
+    teacher_id: [u8; 32],
+    budget: ReplayBudget,
+    shard: &Shard,
+    model: &Path,
+) -> Result<([u8; 32], FoldMetrics), String> {
+    budget.check()?;
+    let cp = load_parent(teacher, teacher_id)?;
+    let cycle = cp.cycle.checked_add(1).ok_or("cycle overflow")?;
+    let replay = read_shard(
+        &shard.path,
+        cycle,
+        teacher_id,
+        budget,
+        &starts(shard.seed, budget.games),
+    )?;
+    if replay.id != shard.digest {
+        return Err("frozen score replay digest mismatch".into());
+    }
+    let (model, id) = Checkpoint::load(model)?;
+    if model.net.layout() != cp.net.layout() {
+        return Err("score checkpoint differs from the frozen teacher layout".into());
+    }
+    let rows: Vec<_> = replay.samples.iter().collect();
+    Ok((id, metrics(&model.net, &rows)?))
 }
 
 pub struct FitArm {

@@ -25,8 +25,8 @@ function AppShell(): React.ReactElement {
       <Routes>
         <Route path="/" element={<Lobby />} />
         <Route path="/import" element={<ImportGame />} />
-        <Route path="/game/:gameId" element={<Game />} />
-        <Route path="/replay/:gameId" element={<Replay />} />
+        <Route path="/game/:gameId" element={<Game key={location.pathname} />} />
+        <Route path="/replay/:gameId" element={<Replay key={location.pathname} />} />
       </Routes>
     </div>
   );

@@ -1,8 +1,8 @@
 [phases.setup]
-nixPkgs = ["go", "python3"]
+nixPkgs = ["bazelisk", "gcc", "git", "pkg-config", "openssl", "cacert"]
 
 [phases.build]
-cmds = ["go build -o out ./cmd/server"]
+cmds = ["bazel build -c opt //cmd/server:server && cp -L bazel-bin/web/server out"]
 
 [start]
 cmd = "./out"

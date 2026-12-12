@@ -21,7 +21,7 @@ export const resolveFaction = (factionRaw: unknown): FactionType => {
         return factionRaw as FactionType;
     }
 
-    // Handle object with Type (capitalized) - common from Go JSON
+    // Older snapshots use a capitalized Type field.
     if (typeof factionRaw === 'object' && 'Type' in factionRaw) {
         return (factionRaw as { Type: number }).Type as FactionType;
     }
