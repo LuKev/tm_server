@@ -25,6 +25,7 @@ pub enum ArenaMode {
     ZeroValue,
     Policy,
     Actor,
+    ActorZero,
     Uniform,
 }
 
@@ -44,7 +45,7 @@ fn load_agent(agent: &ArenaAgent<'_>) -> Result<(AgentWeights, Digest, Config), 
     let budget = agent.simulations;
     match (agent.mode, agent.checkpoint) {
         (ArenaMode::Uniform, None) if budget == 0 => Ok((AgentWeights::Uniform,ZERO,config(0,false))),
-        (ArenaMode::Actor, Some(path)) if budget <= 4096 => {
+        (ArenaMode::Actor | ArenaMode::ActorZero, Some(path)) if budget <= 4096 => {
             let (actor,id) = super::reinforce::Policy::load(path)?;
             Ok((AgentWeights::Actor(actor),id,config(budget,false)))
         }
@@ -75,7 +76,7 @@ pub fn arena(
     fn model(cp: &AgentWeights, mode: ArenaMode) -> Model<'_> {
         match cp {
             AgentWeights::Network(cp) => Model::Network(&cp.net, mode == ArenaMode::ZeroValue),
-            AgentWeights::Actor(actor) => Model::Actor(actor),
+            AgentWeights::Actor(actor) => Model::Actor(actor, mode == ArenaMode::ActorZero),
             AgentWeights::Uniform => Model::Uniform,
         }
     }

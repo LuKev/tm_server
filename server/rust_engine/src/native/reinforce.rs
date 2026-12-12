@@ -9,6 +9,7 @@ use std::path::Path;
 
 pub(super) const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
+const LOCAL: &[u8; 8] = b"TMPOL003";
 const TAPE: &[u8; 8] = b"TMPGT001";
 
 // Categorical fields from the canonical move record crossed with its tag.
@@ -18,7 +19,25 @@ const STRIDE: usize = 1 + 17 + 32 + 4 + 32 + 7 + 9 + 7 + 153;
 const SIZE: usize = 26 * STRIDE;
 const VALUE: usize = 80 + 5 + 4;
 const WITH_VALUE: usize = SIZE + VALUE * 8;
-type Row = [usize; 9];
+const LOCAL_STRIDE: usize = 17 * (7 + 9) + 2 * 2 * (8 + 10) + 2 * 7;
+type Row = Vec<usize>;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Recipe {
+    Linear,
+    Baseline,
+    Local,
+}
+
+impl Recipe {
+    fn format(self) -> (&'static [u8; 8], usize) {
+        match self {
+            Self::Linear => (MAGIC, SIZE),
+            Self::Baseline => (ADVANTAGE, WITH_VALUE),
+            Self::Local => (LOCAL, WITH_VALUE + 26 * LOCAL_STRIDE),
+        }
+    }
+}
 
 // A shared linear value function plus a round-specific residual. The two
 // seat blocks have identical layouts in the native observer-relative inputs.
@@ -66,7 +85,7 @@ impl State {
     }
 }
 
-fn row(p: &NativePosition, a: Move) -> Row {
+fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
     let b = a.bytes();
     let tag = usize::from(b[1]);
     let base = tag * STRIDE;
@@ -87,7 +106,7 @@ fn row(p: &NativePosition, a: Move) -> Row {
         let r = i16::from_le_bytes([b[7], b[8]]);
         (17 * r + q) as usize
     };
-    [
+    let mut indices = vec![
         base,
         base + 1 + usize::from(b[2].min(16)),
         base + 18 + usize::from(b[3]),
@@ -97,10 +116,44 @@ fn row(p: &NativePosition, a: Move) -> Row {
         base + 93 + tile,
         base + 102 + usize::from(home),
         base + 109 + cell,
-    ]
+    ];
+    if recipe == Recipe::Local {
+        let offset = WITH_VALUE + tag * LOCAL_STRIDE;
+        let arg = usize::from(b[2].min(16));
+        indices.push(offset + 17 * round + arg);
+        indices.push(offset + 17 * (7 + tile) + arg);
+        let observer = p.decision_owner();
+        for (slot, h) in features::hexes(a).into_iter().enumerate() {
+            let Some(h) = h else { continue };
+            // Share weights across the six directions. Both target slots
+            // observe raw terrain, buildings and relative ownership.
+            for (j, cell) in std::iter::once(h).chain(h.neighbors()).enumerate() {
+                let base = offset + 17 * 16 + (slot * 2 + usize::from(j != 0)) * 18;
+                let (terrain, building) = match p.stage() {
+                    Stage::Setup(s) => (
+                        s.terrain().get(&cell),
+                        s.buildings().get(&cell).map(|&o| (o, 0)),
+                    ),
+                    Stage::Play(g) => (
+                        g.terrain().get(&cell),
+                        g.structure(cell).map(|(o, k)| (o, k as usize)),
+                    ),
+                };
+                if let Some(&t) = terrain {
+                    indices.push(base + usize::from(t));
+                }
+                if let Some((o, k)) = building {
+                    indices.push(base + 8 + 5 * usize::from(o != observer) + k);
+                }
+            }
+            indices.push(offset + 17 * 16 + 72 + slot * 7 + usize::from(b[13 + slot]));
+        }
+    }
+    indices
 }
 
 pub(super) struct Policy {
+    recipe: Recipe,
     weights: Vec<f64>,
     first: Vec<f64>,
     second: Vec<f64>,
@@ -117,13 +170,14 @@ impl Policy {
         games: u32,
         rate: f64,
         runtime: Digest,
-        advantage: bool,
+        recipe: Recipe,
     ) -> Result<Self, String> {
         if !(1..=1024).contains(&games) || !rate.is_finite() || rate <= 0.0 {
             return Err("invalid episode count or learning rate".into());
         }
-        let n = if advantage { WITH_VALUE } else { SIZE };
+        let n = recipe.format().1;
         Ok(Self {
+            recipe,
             weights: vec![0.; n],
             first: vec![0.; n],
             second: vec![0.; n],
@@ -140,7 +194,7 @@ impl Policy {
     }
 
     pub(super) fn value(&self, p: &NativePosition) -> Result<f32, String> {
-        if self.weights.len() == SIZE {
+        if self.recipe == Recipe::Linear {
             return Ok(0.);
         }
         Ok(State::encode(p)?.predict(&self.weights) as f32)
@@ -149,7 +203,7 @@ impl Policy {
     pub(super) fn logits(&self, p: &NativePosition, actions: &[Move]) -> Vec<f32> {
         actions
             .iter()
-            .map(|&a| self.logit(&row(p, a)) as f32)
+            .map(|&a| self.logit(&row(p, a, self.recipe)) as f32)
             .collect()
     }
 
@@ -199,7 +253,7 @@ impl Policy {
                 return Err("invalid policy action count".into());
             }
             actions.sort_unstable_by_key(|m| m.bytes());
-            let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a)).collect();
+            let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a, self.recipe)).collect();
             let probs = self.probabilities(&rows);
             let mut draw = rng.unit();
             let choice = probs
@@ -215,7 +269,7 @@ impl Policy {
             let owner = pos.decision_owner();
             let sign = if owner == Player::First { 1. } else { -1. };
             score_gradient(&mut trace, &rows, &probs, choice, sign);
-            if self.weights.len() == WITH_VALUE {
+            if self.recipe != Recipe::Linear {
                 let state = State::encode(&pos)?;
                 let v = state.predict(&self.weights);
                 // Defer only the terms multiplied by the first-seat result.
@@ -269,20 +323,16 @@ impl Policy {
         for x in self.weights.iter().chain(&self.first).chain(&self.second) {
             out.extend(x.to_le_bytes());
         }
-        artifact::framed(
-            if self.weights.len() == SIZE {
-                MAGIC
-            } else {
-                ADVANTAGE
-            },
-            out,
-        )
+        artifact::framed(self.recipe.format().0, out)
     }
 
     pub(super) fn load(path: &Path) -> Result<(Self, Digest), String> {
         let bytes = artifact::read(path)?;
-        let advantage = bytes.starts_with(ADVANTAGE);
-        let (mut r, id) = artifact::open_frame(if advantage { ADVANTAGE } else { MAGIC }, &bytes)?;
+        let recipe = [Recipe::Linear, Recipe::Baseline, Recipe::Local]
+            .into_iter()
+            .find(|r| bytes.starts_with(r.format().0))
+            .ok_or("unknown actor schema")?;
+        let (mut r, id) = artifact::open_frame(recipe.format().0, &bytes)?;
         let runtime = r.take()?;
         let _links = r.take::<64>()?;
         let mut model = Self::initial(
@@ -290,7 +340,7 @@ impl Policy {
             r.word()?,
             f64::from_bits(r.long()?),
             runtime,
-            advantage,
+            recipe,
         )?;
         model.updates = r.word()?;
         for x in model
@@ -336,7 +386,7 @@ pub struct Training {
     pub games: u32,
     pub rate: f64,
     pub updates: u32,
-    pub advantage: bool,
+    pub recipe: Recipe,
 }
 
 pub fn segment(
@@ -350,27 +400,17 @@ pub fn segment(
         games,
         rate,
         updates,
-        advantage,
+        recipe,
     } = config;
     let runtime = super::runtime_id()?;
     let (mut model, actor) = if let Some(path) = parent {
         let (p, id) = Policy::load(path)?;
-        if (
-            p.seed,
-            p.games,
-            p.rate,
-            p.runtime,
-            p.weights.len() == WITH_VALUE,
-        ) != (seed, games, rate, runtime, advantage)
-        {
+        if (p.seed, p.games, p.rate, p.runtime, p.recipe) != (seed, games, rate, runtime, recipe) {
             return Err("incompatible parent actor, batch, learning rate or runtime".into());
         }
         (p, id)
     } else {
-        (
-            Policy::initial(seed, games, rate, runtime, advantage)?,
-            ZERO,
-        )
+        (Policy::initial(seed, games, rate, runtime, recipe)?, ZERO)
     };
     if updates == 0
         || updates > 1024
@@ -404,14 +444,14 @@ mod tests {
 
     #[test]
     fn online_trace_matches_explicit_owner_returns() {
-        let mut p = Policy::initial(1, 8, 0.01, ZERO, true).unwrap();
+        let mut p = Policy::initial(1, 8, 0.01, ZERO, Recipe::Local).unwrap();
         p.update(&mut vec![], &mut Stats::default()).unwrap();
-        let mut actual = vec![0.; WITH_VALUE];
+        let mut actual = vec![0.; p.weights.len()];
         let mut history = vec![];
         p.episode(42, &mut actual, &mut history, &mut Stats::default())
             .unwrap();
         let mut pos = Start::sample(42).position().unwrap();
-        let mut expected = vec![0.; WITH_VALUE];
+        let mut expected = vec![0.; p.weights.len()];
         let first = f64::from(*history.last().unwrap()) - 1.;
         for bytes in history.chunks_exact(2) {
             let action = u16::from_le_bytes(bytes.try_into().unwrap());
@@ -420,7 +460,7 @@ mod tests {
             }
             let mut actions = pos.legal_actions();
             actions.sort_by_key(|a| a.bytes());
-            let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a)).collect();
+            let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a, p.recipe)).collect();
             let probs = p.probabilities(&rows);
             let state = State::encode(&pos).unwrap();
             let target = if pos.decision_owner() == Player::First {
@@ -444,10 +484,10 @@ mod tests {
 
     #[test]
     fn signed_log_policy_gradient_matches_central_difference() {
-        let mut p = Policy::initial(0, 2, 0.01, ZERO, false).unwrap();
+        let mut p = Policy::initial(0, 2, 0.01, ZERO, Recipe::Linear).unwrap();
         let rows = [
-            [0, 1, 2, 3, 4, 5, 6, 7, 8],
-            [0, 1, 12, 13, 14, 15, 16, 17, 18],
+            vec![0, 1, 2, 3, 4, 5, 6, 7, 8],
+            vec![0, 1, 12, 13, 14, 15, 16, 17, 18],
         ];
         p.weights[2] = 1.25;
         let probs = p.probabilities(&rows);

@@ -29,6 +29,11 @@ Train it on terminal WDL by binary cross-entropy (half credit for a draw).
 The actor multiplier is the owner's result minus that frozen prediction.
 This changes no rewards. Search uses the same prediction for leaf values.
 
+The third recipe (`local`) also learns weights for the first action argument
+by round and scoring tile. For both locations it observes the terrain and
+owner-relative building at the center and in the six surrounding cells,
+sharing parameters across directions. It has no programmed move scores.
+
 ## Development protocol, Dec 12
 
 - Train seeds 121201 and 121202 separately. Batch 64 games, Adam .01, 2,048
@@ -42,9 +47,32 @@ This changes no rewards. Search uses the same prediction for leaf values.
   per seed, both sides at 32 simulations, and no noise. Same simulation
   count is not equal wall time, training games or training compute.
 - Both model assignments per setup, draw = half. Use the setup mean as
-  one sample. Report each seed separately with two-sided 95% Hoeffding
+  one sample. Report each seed separately with two-sided 95% [Hoeffding](https://doi.org/10.1080/01621459.1963.10500830)
   bounds on the mean (half-width sqrt(log(40)/(2×pairs))). No early
   stopping within matches. The reserved final suite remains unused.
+
+## Independent replication plan
+
+Fixed before generating these weights or playing these matches. The test is
+whether repeated gains survive with search on **new training seeds**.
+Use the simplest recipe, `linear`, chosen for the absence of a value
+estimator and its development learning curve. This does not test whether
+that recipe is optimal. Pin binary SHA-256
+`d86b75636e057a26618f1239a955161b1d73672842849de34b9070c38cbd550f`.
+
+- Start seeds 82501 and 82502 uniformly. Use 64 games/update and Adam .01
+  as before. Publish at 64, 256 and 1024 updates (segments 64, 192, 768).
+- Compare 256 vs 64, then 1024 vs 256 separately per seed. Both use
+  `actor`, 32 simulations, 128 seat-swapped pairs per contrast. For each
+  seed and contrast, eight blocks of 16 pairs use the arena seed
+  `202612130000 + 100*(seed−82501) + 10*contrast + block` (zero-based).
+  No outcome-dependent stopping or replacement. No reserved-suite use.
+- Use both seats' mean score per pair and two-sided simultaneous 95%
+  intervals for four contrasts via the union bound and Hoeffding:
+  half-width sqrt(log(160)/256) = 14.08 percentage points. This fixed
+  budget targets the large gains observed in development; smaller gains
+  may remain unresolved. Claim replication only if **all four** lower
+  endpoints exceed the equal-score null of 50%. Report even if they don't.
 
 ## Run from server/
 
@@ -52,7 +80,10 @@ Use a new path and keep the binary with the files. A segment consumes only
 its parent and fresh games. It saves both an actor with Adam state and
 an adjacent `.tape`. Give `reproduce` the same arguments to recompute the
 entire segment and compare bytes without publishing. Verify each link in
-order. To use the second model, add `--advantage true` for all segments.
+order. Choose `--recipe linear` (default), `--recipe baseline` or
+`--recipe local` for all segments. The frozen second experimental binary
+uses `--advantage true` for baseline instead. Arena mode `actor-zero`
+turns off the value estimate but leaves exact terminal outcomes alone.
 
 ```sh
 bazel build -c opt //rust_engine:tm_az_native

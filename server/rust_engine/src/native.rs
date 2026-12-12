@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum Model<'a> {
-    Actor(&'a reinforce::Policy),
+    Actor(&'a reinforce::Policy, bool),
     Network(&'a Network, bool),
     Uniform,
 }
@@ -32,9 +32,13 @@ impl Evaluator<NativePosition> for Model<'_> {
         requests
             .iter()
             .map(|request| match *self {
-                Model::Actor(policy) => Ok(Evaluation {
+                Model::Actor(policy, zero) => Ok(Evaluation {
                     logits: policy.logits(request.position, request.actions),
-                    value: policy.value(request.position)?,
+                    value: if zero {
+                        0.
+                    } else {
+                        policy.value(request.position)?
+                    },
                 }),
                 Model::Network(net, zero_value) => {
                     let mut e = predict(net, request.position, request.actions)?;

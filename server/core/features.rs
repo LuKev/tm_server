@@ -57,7 +57,8 @@ pub(crate) fn seat_start(seat: Player, observer: Player) -> usize {
     96 + 80 * role(seat, observer)
 }
 
-fn hexes(action: Move) -> [Option<Hex>; 2] {
+/// The two spatial gathers in canonical target order, if present.
+pub fn hexes(action: Move) -> [Option<Hex>; 2] {
     let first = match action {
         Move::Setup(setup::Action::Dwelling(h)) => Some(h),
         Move::Play(Action::Construction(

@@ -7,11 +7,12 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
            [--learning-rate F] [--momentum F] [--weight-decay F]
   run DIR --cycles N                 total cycle target; safe to repeat after interruption
   verify DIR                         validate natural replay and checkpoint lineage
-  reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F [--advantage true|false]
+  reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
+                [--recipe linear|baseline|local]
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
-        MODE is search, zero-value, policy, actor or uniform; use '-' for uniform weights.
+        MODE is search, zero-value, policy, actor, actor-zero or uniform; use '-' for uniform weights.
         actor uses a REINFORCE checkpoint (learned value if present; 0 sims = raw policy).
   probe DIR --cycle N --position N --simulations N --nodes N --depth N
                                      read-only exact search at a verified replay position";
@@ -60,6 +61,7 @@ fn mode(x: String) -> Result<ArenaMode, String> {
         "zero-value" => Ok(ArenaMode::ZeroValue),
         "policy" => Ok(ArenaMode::Policy),
         "actor" => Ok(ArenaMode::Actor),
+        "actor-zero" => Ok(ArenaMode::ActorZero),
         "uniform" => Ok(ArenaMode::Uniform),
         _ => Err(format!("unknown arena mode {x}")),
     }
@@ -83,7 +85,13 @@ fn execute(args: &[String]) -> Result<(), String> {
             let games = f.get("--games", None)?;
             let updates = f.get("--updates", None)?;
             let rate = f.get("--learning-rate", None)?;
-            let advantage = f.get("--advantage", Some(false))?;
+            use engine::native::reinforce::Recipe;
+            let recipe = match f.0.remove("--recipe").as_deref() {
+                None | Some("linear") => Recipe::Linear,
+                Some("baseline") => Recipe::Baseline,
+                Some("local") => Recipe::Local,
+                _ => return Err("unknown self-play recipe".into()),
+            };
             f.done()?;
             let stats = engine::native::reinforce::segment(
                 path,
@@ -93,7 +101,7 @@ fn execute(args: &[String]) -> Result<(), String> {
                     games,
                     rate,
                     updates,
-                    advantage,
+                    recipe,
                 },
                 command == "reproduce",
             )?;
