@@ -1,5 +1,9 @@
 # Offline Rust engine
 
+For the lightweight, on-policy learner and current strength tests see
+[direct self-play](terra-mystica-self-play.md). The CNN workflow below
+remains available as a separate baseline, with incompatible checkpoints.
+
 `//:run_az_cycles` runs assigned-faction base 1v1 in Rust: rules, encoding,
 hex-CNN, PUCT, self-play, replay verification, SGD, recovery, arena and an
 exact endgame diagnostic. The web server and the offline engine use the

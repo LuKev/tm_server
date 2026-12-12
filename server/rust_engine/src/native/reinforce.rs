@@ -152,7 +152,8 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
     indices
 }
 
-pub(super) struct Policy {
+/// A trained base-profile actor. Load once and reuse across decisions.
+pub struct Policy {
     recipe: Recipe,
     weights: Vec<f64>,
     first: Vec<f64>,
@@ -165,6 +166,36 @@ pub(super) struct Policy {
 }
 
 impl Policy {
+    /// Noise-free move selection from the real decision owner's perspective.
+    /// With zero simulations this returns the greedy policy (seeded ties).
+    /// A naturally completed position has no next move.
+    pub fn choose(
+        &self,
+        position: &NativePosition,
+        simulations: u32,
+        seed: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Option<Move>, String> {
+        if simulations > 4096 {
+            return Err("search budget exceeds native limit".into());
+        }
+        let mut actor = super::Model::Actor(self, false);
+        let result = crate::search::search_batch(
+            std::slice::from_ref(position),
+            super::run::config(simulations, false),
+            &[seed],
+            &mut actor,
+            cancelled,
+        )?
+        .pop()
+        .expect("single search root");
+        Ok(result
+            .visit_policy(0.)?
+            .iter()
+            .position(|&p| p > 0.)
+            .map(|i| result.choices[i].action))
+    }
+
     fn initial(
         seed: u64,
         games: u32,
@@ -326,7 +357,9 @@ impl Policy {
         artifact::framed(self.recipe.format().0, out)
     }
 
-    pub(super) fn load(path: &Path) -> Result<(Self, Digest), String> {
+    /// Check schema and integrity before returning the actor and its frame ID.
+    /// Training provenance is a separate check: reproduce each segment.
+    pub fn load(path: &Path) -> Result<(Self, [u8; 32]), String> {
         let bytes = artifact::read(path)?;
         let recipe = [Recipe::Linear, Recipe::Baseline, Recipe::Local]
             .into_iter()
@@ -441,6 +474,45 @@ pub fn segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_actor_plays_only_legal_moves_through_natural_completion() {
+        let dir = std::env::temp_dir().join(format!("native-choose-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let path = dir.join("actor");
+        segment(
+            &path,
+            None,
+            Training {
+                seed: 1212,
+                games: 8,
+                rate: 0.01,
+                updates: 2,
+                recipe: Recipe::Local,
+            },
+            false,
+        )
+        .unwrap();
+        let (actor, _) = Policy::load(&path).unwrap();
+        let mut pos = Start::sample(781).position().unwrap();
+        assert!(actor.choose(&pos, 1, 1, &|| true).is_err());
+        assert!(actor.choose(&pos, 4097, 1, &|| false).is_err());
+        let mut steps = 0;
+        while let Some(action) = actor.choose(&pos, steps % 3, 55, &|| false).unwrap() {
+            assert!(pos.legal_actions().contains(&action));
+            assert_eq!(
+                actor.choose(&pos, steps % 3, 55, &|| false).unwrap(),
+                Some(action)
+            );
+            pos.apply(&action).unwrap();
+            steps += 1;
+            assert!(steps <= 1024);
+        }
+        assert!(pos.outcome(Player::First).is_some());
+        std::fs::remove_file(path.with_added_extension("tape")).unwrap();
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn online_trace_matches_explicit_owner_returns() {

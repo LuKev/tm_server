@@ -1,5 +1,12 @@
 # Continual self-play: checkpoint strength
 
+**Correction, Dec 12:** the archived cross-checkpoint search results below
+are historical, not valid independent-agent tests. The arena selected a
+network by leaf owner inside each search, so a tree could mix opponents'
+predictions. Commit `8ab582b` binds the model to the root owner. Same-network
+self-play, stored weights and read-only loss metrics are unaffected.
+See the [corrected matches](terra-mystica-self-play.md).
+
 Frozen before play on 2026-11-29. This is a fixed-budget development
 experiment, not a test of a final engine against humans.
 

@@ -93,3 +93,10 @@ bin=bazel-bin/rust_engine/tm_az_native
 "$bin" reinforce b --parent a --seed 121201 --games 64 --updates 192 --learning-rate .01
 "$bin" arena b a --candidate-mode actor --baseline-mode actor --seed 1324 --pairs 256 --simulations 0
 ```
+
+For a live assigned-faction base-game `NativePosition`, load once with
+`engine::native::reinforce::Policy::load(path)?`. The first element is
+the actor, the second the checkpoint ID. Call
+`actor.choose(&position, 32, seed, &cancelled)?` to obtain a legal move
+or `None` at game end. Only the caller applies the move. This API does
+not connect a bot to the multiplayer service.
