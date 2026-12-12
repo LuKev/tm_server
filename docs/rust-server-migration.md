@@ -2,8 +2,23 @@
 
 The public Bazel target `//cmd/server:server` resolves to the Rust binary
 `//web:server`. The development script, browser tests and Railway build use
-that target. Railway builds from `server/` and copies the optimized binary
-from `bazel-bin/web/server` to `out`.
+that target. Railway builds [the server image](../server/Dockerfile) from `server/`.
+The build stage verifies the Linux Bazel binary against a SHA-256 digest.
+Update both architecture digests when changing `.bazelversion`. The final
+stage runs the optimized binary as an unprivileged user. Railway checks
+`/health` before switching traffic. Keep `.dockerignore` in sync with the
+server target's inputs.
+
+To test the deployment image from `server/` run
+
+```sh
+docker build -t tm-server:local .
+docker run --rm -p 127.0.0.1:18080:8080 tm-server:local
+```
+
+The image includes a writable, ephemeral `/app/scripts` for replay imports.
+Authenticated Chrome fetches require a separate environment with Chrome and
+an appropriate profile.
 
 ## Ownership
 

@@ -1,0 +1,12 @@
+*
+!.bazelrc
+!.bazelversion
+!WORKSPACE
+!BUILD.bazel
+!Cargo.lock
+!Cargo.Bazel.lock
+!cmd/server/
+!core/
+!sessions/
+!web/
+!replay/

@@ -1,8 +1,0 @@
-[phases.setup]
-nixPkgs = ["bazelisk", "gcc", "git", "pkg-config", "openssl", "cacert"]
-
-[phases.build]
-cmds = ["bazel build -c opt //cmd/server:server && cp -L bazel-bin/web/server out"]
-
-[start]
-cmd = "./out"
