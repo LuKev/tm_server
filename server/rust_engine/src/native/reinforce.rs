@@ -4,10 +4,11 @@
 use super::artifact::{self, Digest, ZERO};
 use super::replay::Start;
 use crate::position::{Move, NativePosition, Stage};
-use crate::{random::Random, Player, Position};
+use crate::{features, random::Random, Player, Position};
 use std::path::Path;
 
 pub(super) const MAGIC: &[u8; 8] = b"TMPOL001";
+const ADVANTAGE: &[u8; 8] = b"TMPOL002";
 const TAPE: &[u8; 8] = b"TMPGT001";
 
 // Categorical fields from the canonical move record crossed with its tag.
@@ -15,7 +16,55 @@ const TAPE: &[u8; 8] = b"TMPGT001";
 // All categories start with exactly the same weight.
 const STRIDE: usize = 1 + 17 + 32 + 4 + 32 + 7 + 9 + 7 + 153;
 const SIZE: usize = 26 * STRIDE;
+const VALUE: usize = 80 + 5 + 4;
+const WITH_VALUE: usize = SIZE + VALUE * 8;
 type Row = [usize; 9];
+
+// A shared linear value function plus a round-specific residual. The two
+// seat blocks have identical layouts in the native observer-relative inputs.
+// Use differences so a label does not depend on the absolute seat number.
+struct State {
+    features: [f64; VALUE],
+    round: usize,
+}
+
+impl State {
+    fn encode(p: &NativePosition) -> Result<Self, String> {
+        let x = features::encode(p, &[])?;
+        let mut f = [0.; VALUE];
+        for (i, v) in f[..80].iter_mut().enumerate() {
+            *v = f64::from(x.global[96 + i] - x.global[176 + i]);
+        }
+        let count = |k: usize| {
+            x.spatial[k * features::CELLS..][..features::CELLS]
+                .iter()
+                .sum::<f32>()
+        };
+        for i in 0..5 {
+            f[80 + i] = f64::from(count(9 + i) - count(14 + i));
+        }
+        for (v, &j) in f[85..].iter_mut().zip(&[0, 1, 11, 13]) {
+            *v = f64::from(x.global[j]);
+        }
+        let round = match p.stage() {
+            Stage::Setup(_) => 0,
+            Stage::Play(g) => usize::from(g.rounds().round()),
+        };
+        Ok(Self { features: f, round })
+    }
+
+    fn active(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
+        self.features
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| **v != 0.)
+            .flat_map(|(i, &x)| [(SIZE + i, x), (SIZE + (self.round + 1) * VALUE + i, x)])
+    }
+
+    fn predict(&self, w: &[f64]) -> f64 {
+        self.active().map(|(i, x)| w[i] * x).sum::<f64>().tanh()
+    }
+}
 
 fn row(p: &NativePosition, a: Move) -> Row {
     let b = a.bytes();
@@ -63,14 +112,21 @@ pub(super) struct Policy {
 }
 
 impl Policy {
-    fn initial(seed: u64, games: u32, rate: f64, runtime: Digest) -> Result<Self, String> {
+    fn initial(
+        seed: u64,
+        games: u32,
+        rate: f64,
+        runtime: Digest,
+        advantage: bool,
+    ) -> Result<Self, String> {
         if !(1..=1024).contains(&games) || !rate.is_finite() || rate <= 0.0 {
             return Err("invalid episode count or learning rate".into());
         }
+        let n = if advantage { WITH_VALUE } else { SIZE };
         Ok(Self {
-            weights: vec![0.; SIZE],
-            first: vec![0.; SIZE],
-            second: vec![0.; SIZE],
+            weights: vec![0.; n],
+            first: vec![0.; n],
+            second: vec![0.; n],
             updates: 0,
             seed,
             games,
@@ -81,6 +137,13 @@ impl Policy {
 
     fn logit(&self, x: &Row) -> f64 {
         x.iter().map(|&i| self.weights[i]).sum()
+    }
+
+    pub(super) fn value(&self, p: &NativePosition) -> Result<f32, String> {
+        if self.weights.len() == SIZE {
+            return Ok(0.);
+        }
+        Ok(State::encode(p)?.predict(&self.weights) as f32)
     }
 
     pub(super) fn logits(&self, p: &NativePosition, actions: &[Move]) -> Vec<f32> {
@@ -113,7 +176,7 @@ impl Policy {
         let start = Start::sample(seed);
         let mut pos = start.position()?;
         let mut rng = Random(start.seed);
-        let mut trace = vec![0.; SIZE];
+        let mut trace = vec![0.; self.weights.len()];
         for ply in 0..=1024 {
             if let Some(result) = pos.outcome(Player::First) {
                 let z = result as i8;
@@ -149,7 +212,21 @@ impl Policy {
             if !(probs[choice] > 0. && probs[choice].is_finite()) {
                 return Err("invalid policy sample".into());
             }
-            score_gradient(&mut trace, &rows, &probs, choice, pos.decision_owner());
+            let owner = pos.decision_owner();
+            let sign = if owner == Player::First { 1. } else { -1. };
+            score_gradient(&mut trace, &rows, &probs, choice, sign);
+            if self.weights.len() == WITH_VALUE {
+                let state = State::encode(&pos)?;
+                let v = state.predict(&self.weights);
+                // Defer only the terms multiplied by the first-seat result.
+                // d log pi * (z_owner - v), plus the logistic win/loss
+                // log likelihood derivative; draws target half a point.
+                score_gradient(grad, &rows, &probs, choice, -v);
+                for (i, x) in state.active() {
+                    trace[i] += sign * x;
+                    grad[i] -= v * x;
+                }
+            }
             tape.extend((choice as u16).to_le_bytes());
             pos.apply(&actions[choice])?;
         }
@@ -157,7 +234,7 @@ impl Policy {
     }
 
     fn update(&mut self, tape: &mut Vec<u8>, stats: &mut Stats) -> Result<(), String> {
-        let mut grad = vec![0.; SIZE];
+        let mut grad = vec![0.; self.weights.len()];
         let mut rng =
             Random(self.seed ^ u64::from(self.updates).wrapping_mul(0xb169_d475_d91a_295f));
         for _ in 0..self.games {
@@ -192,15 +269,29 @@ impl Policy {
         for x in self.weights.iter().chain(&self.first).chain(&self.second) {
             out.extend(x.to_le_bytes());
         }
-        artifact::framed(MAGIC, out)
+        artifact::framed(
+            if self.weights.len() == SIZE {
+                MAGIC
+            } else {
+                ADVANTAGE
+            },
+            out,
+        )
     }
 
     pub(super) fn load(path: &Path) -> Result<(Self, Digest), String> {
         let bytes = artifact::read(path)?;
-        let (mut r, id) = artifact::open_frame(MAGIC, &bytes)?;
+        let advantage = bytes.starts_with(ADVANTAGE);
+        let (mut r, id) = artifact::open_frame(if advantage { ADVANTAGE } else { MAGIC }, &bytes)?;
         let runtime = r.take()?;
         let _links = r.take::<64>()?;
-        let mut model = Self::initial(r.long()?, r.word()?, f64::from_bits(r.long()?), runtime)?;
+        let mut model = Self::initial(
+            r.long()?,
+            r.word()?,
+            f64::from_bits(r.long()?),
+            runtime,
+            advantage,
+        )?;
         model.updates = r.word()?;
         for x in model
             .weights
@@ -221,8 +312,7 @@ impl Policy {
     }
 }
 
-fn score_gradient(trace: &mut [f64], rows: &[Row], probs: &[f64], choice: usize, owner: Player) {
-    let sign = if owner == Player::First { 1. } else { -1. };
+fn score_gradient(trace: &mut [f64], rows: &[Row], probs: &[f64], choice: usize, sign: f64) {
     for (j, (x, p)) in rows.iter().zip(probs).enumerate() {
         let d = sign * (f64::from(j == choice) - p);
         for &i in x {
@@ -241,24 +331,46 @@ pub struct Stats {
 
 /// Each segment can be regenerated bit for bit from its parent. The compact
 /// tape records chosen indices in sorted legal lists and terminal keys/WDL.
+pub struct Training {
+    pub seed: u64,
+    pub games: u32,
+    pub rate: f64,
+    pub updates: u32,
+    pub advantage: bool,
+}
+
 pub fn segment(
     out: &Path,
     parent: Option<&Path>,
-    seed: u64,
-    games: u32,
-    rate: f64,
-    updates: u32,
+    config: Training,
     verify: bool,
 ) -> Result<Stats, String> {
+    let Training {
+        seed,
+        games,
+        rate,
+        updates,
+        advantage,
+    } = config;
     let runtime = super::runtime_id()?;
     let (mut model, actor) = if let Some(path) = parent {
         let (p, id) = Policy::load(path)?;
-        if (p.seed, p.games, p.rate, p.runtime) != (seed, games, rate, runtime) {
+        if (
+            p.seed,
+            p.games,
+            p.rate,
+            p.runtime,
+            p.weights.len() == WITH_VALUE,
+        ) != (seed, games, rate, runtime, advantage)
+        {
             return Err("incompatible parent actor, batch, learning rate or runtime".into());
         }
         (p, id)
     } else {
-        (Policy::initial(seed, games, rate, runtime)?, ZERO)
+        (
+            Policy::initial(seed, games, rate, runtime, advantage)?,
+            ZERO,
+        )
     };
     if updates == 0
         || updates > 1024
@@ -291,8 +403,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn online_trace_matches_explicit_owner_returns() {
+        let mut p = Policy::initial(1, 8, 0.01, ZERO, true).unwrap();
+        p.update(&mut vec![], &mut Stats::default()).unwrap();
+        let mut actual = vec![0.; WITH_VALUE];
+        let mut history = vec![];
+        p.episode(42, &mut actual, &mut history, &mut Stats::default())
+            .unwrap();
+        let mut pos = Start::sample(42).position().unwrap();
+        let mut expected = vec![0.; WITH_VALUE];
+        let first = f64::from(*history.last().unwrap()) - 1.;
+        for bytes in history.chunks_exact(2) {
+            let action = u16::from_le_bytes(bytes.try_into().unwrap());
+            if action == u16::MAX {
+                break;
+            }
+            let mut actions = pos.legal_actions();
+            actions.sort_by_key(|a| a.bytes());
+            let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a)).collect();
+            let probs = p.probabilities(&rows);
+            let state = State::encode(&pos).unwrap();
+            let target = if pos.decision_owner() == Player::First {
+                first
+            } else {
+                -first
+            };
+            let advantage = target - state.predict(&p.weights);
+            score_gradient(&mut expected, &rows, &probs, action as usize, advantage);
+            for (i, x) in state.active() {
+                expected[i] += advantage * x;
+            }
+            pos.apply(&actions[action as usize]).unwrap();
+        }
+        assert_eq!(pos.outcome(Player::First).unwrap() as i8 as f64, first);
+        assert!(expected
+            .iter()
+            .zip(actual)
+            .all(|(a, b)| (a - b).abs() < 1e-10));
+    }
+
+    #[test]
     fn signed_log_policy_gradient_matches_central_difference() {
-        let mut p = Policy::initial(0, 2, 0.01, ZERO).unwrap();
+        let mut p = Policy::initial(0, 2, 0.01, ZERO, false).unwrap();
         let rows = [
             [0, 1, 2, 3, 4, 5, 6, 7, 8],
             [0, 1, 12, 13, 14, 15, 16, 17, 18],
@@ -301,7 +453,8 @@ mod tests {
         let probs = p.probabilities(&rows);
         for owner in Player::ALL {
             let mut grad = vec![0.; SIZE];
-            score_gradient(&mut grad, &rows, &probs, 0, owner);
+            let sign = if owner == Player::First { 1. } else { -1. };
+            score_gradient(&mut grad, &rows, &probs, 0, sign);
             for (i, &d) in grad.iter().enumerate().take(20) {
                 p.weights[i] += 1e-5;
                 let high = p.probabilities(&rows)[0].ln();

@@ -90,8 +90,10 @@ committed prefix → shared readers → verification or diagnostic report
   sentinel, terminal state key and result per game. The actor frame binds
   runtime, parent, tape hash, seed, step, batch, rate, weights and moments.
   Reproduce each segment from its parent to check the entire training
-  computation on the same platform. Arena mode `actor` uses its logits
-  with zero nonterminal value and permits 0–4096 simulations.
+  computation on the same platform. Arena mode `actor` permits 0–4096
+  simulations. Version 1 has zero nonterminal value; version 2 learns
+  owner-relative value on the same self-play games. Only the second uses
+  a state baseline. An explicit return calculation checks the online trace.
 
 - AI35. `parity/rules_test.rs` runs `parity/search_fixture.rs` over independent framed reference cases. Require successful execution, expected rows and complete consumption. Search allows 1e−7 absolute tolerance for prior and Q, with exact visits, keys and chosen policy. The setup, economy, cult, board, game and rounds drivers include checks for rejection without mutation, stable action encoding and duplicate keys. Fixture input is trusted.
 - AI36. `parity/network_fixture.rs` exercises both network sizes, recorded action orders, prediction, gradients and two optimizer steps against saved tensors. Comparison uses separate absolute and relative tolerances and checks end of each stream. This exercises the tensor math on recorded inputs.

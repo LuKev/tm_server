@@ -34,7 +34,7 @@ impl Evaluator<NativePosition> for Model<'_> {
             .map(|request| match *self {
                 Model::Actor(policy) => Ok(Evaluation {
                     logits: policy.logits(request.position, request.actions),
-                    value: 0.0,
+                    value: policy.value(request.position)?,
                 }),
                 Model::Network(net, zero_value) => {
                     let mut e = predict(net, request.position, request.actions)?;

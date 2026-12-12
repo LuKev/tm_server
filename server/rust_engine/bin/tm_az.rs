@@ -7,12 +7,12 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
            [--learning-rate F] [--momentum F] [--weight-decay F]
   run DIR --cycles N                 total cycle target; safe to repeat after interruption
   verify DIR                         validate natural replay and checkpoint lineage
-  reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
+  reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F [--advantage true|false]
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
         MODE is search, zero-value, policy, actor or uniform; use '-' for uniform weights.
-        actor uses a REINFORCE checkpoint with zero leaf value (0 sims = raw policy).
+        actor uses a REINFORCE checkpoint (learned value if present; 0 sims = raw policy).
   probe DIR --cycle N --position N --simulations N --nodes N --depth N
                                      read-only exact search at a verified replay position";
 
@@ -83,14 +83,18 @@ fn execute(args: &[String]) -> Result<(), String> {
             let games = f.get("--games", None)?;
             let updates = f.get("--updates", None)?;
             let rate = f.get("--learning-rate", None)?;
+            let advantage = f.get("--advantage", Some(false))?;
             f.done()?;
             let stats = engine::native::reinforce::segment(
                 path,
                 parent.as_deref().map(Path::new),
-                seed,
-                games,
-                rate,
-                updates,
+                engine::native::reinforce::Training {
+                    seed,
+                    games,
+                    rate,
+                    updates,
+                    advantage,
+                },
                 command == "reproduce",
             )?;
             println!(
