@@ -83,6 +83,16 @@ committed prefix → shared readers → verification or diagnostic report
 
 ## Evidence and limits
 
+- AI38. `native/reinforce.rs` is a separate on-policy learner. Both seats
+  sample the same actor until natural termination, then the signed score
+  gradients receive the first seat's terminal result. A complete batch
+  precedes each Adam update. The tape encodes sorted legal indices, a
+  sentinel, terminal state key and result per game. The actor frame binds
+  runtime, parent, tape hash, seed, step, batch, rate, weights and moments.
+  Reproduce each segment from its parent to check the entire training
+  computation on the same platform. Arena mode `actor` uses its logits
+  with zero nonterminal value and permits 0–4096 simulations.
+
 - AI35. `parity/rules_test.rs` runs `parity/search_fixture.rs` over independent framed reference cases. Require successful execution, expected rows and complete consumption. Search allows 1e−7 absolute tolerance for prior and Q, with exact visits, keys and chosen policy. The setup, economy, cult, board, game and rounds drivers include checks for rejection without mutation, stable action encoding and duplicate keys. Fixture input is trusted.
 - AI36. `parity/network_fixture.rs` exercises both network sizes, recorded action orders, prediction, gradients and two optimizer steps against saved tensors. Comparison uses separate absolute and relative tolerances and checks end of each stream. This exercises the tensor math on recorded inputs.
 - AI37. `parity/native_smoke.sh` checks recovery, paired evaluation, mode budgets, unknown exact outcomes and truncation rejection. `parity/transfer_smoke.sh` checks repeatable shard generation and fitting, digest identity, split structure, equal update counts and invalid input rejection. Larger model and budget smoke targets are manual.

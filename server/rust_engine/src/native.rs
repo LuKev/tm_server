@@ -2,6 +2,7 @@
 
 mod artifact;
 mod eval;
+pub mod reinforce;
 mod replay;
 mod run;
 pub mod transfer;
@@ -18,6 +19,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum Model<'a> {
+    Actor(&'a reinforce::Policy),
     Network(&'a Network, bool),
     Uniform,
 }
@@ -30,6 +32,10 @@ impl Evaluator<NativePosition> for Model<'_> {
         requests
             .iter()
             .map(|request| match *self {
+                Model::Actor(policy) => Ok(Evaluation {
+                    logits: policy.logits(request.position, request.actions),
+                    value: 0.0,
+                }),
                 Model::Network(net, zero_value) => {
                     let mut e = predict(net, request.position, request.actions)?;
                     if zero_value {

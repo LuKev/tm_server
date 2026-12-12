@@ -24,6 +24,7 @@ pub enum ArenaMode {
     Search,
     ZeroValue,
     Policy,
+    Actor,
     Uniform,
 }
 
@@ -33,13 +34,23 @@ pub struct ArenaAgent<'a> {
     pub simulations: u32,
 }
 
-fn load_agent(agent: &ArenaAgent<'_>) -> Result<(Option<Checkpoint>, Digest, Config), String> {
+enum AgentWeights {
+    Network(Checkpoint),
+    Actor(super::reinforce::Policy),
+    Uniform,
+}
+
+fn load_agent(agent: &ArenaAgent<'_>) -> Result<(AgentWeights, Digest, Config), String> {
     let budget = agent.simulations;
     match (agent.mode, agent.checkpoint) {
-        (ArenaMode::Uniform, None) if budget == 0 => Ok((None,ZERO,config(0,false))),
-        (mode, Some(path)) if mode != ArenaMode::Uniform && budget <= 4096 && ((budget == 0) == (mode == ArenaMode::Policy)) => {
+        (ArenaMode::Uniform, None) if budget == 0 => Ok((AgentWeights::Uniform,ZERO,config(0,false))),
+        (ArenaMode::Actor, Some(path)) if budget <= 4096 => {
+            let (actor,id) = super::reinforce::Policy::load(path)?;
+            Ok((AgentWeights::Actor(actor),id,config(budget,false)))
+        }
+        (mode, Some(path)) if matches!(mode,ArenaMode::Search|ArenaMode::ZeroValue|ArenaMode::Policy) && budget <= 4096 && ((budget == 0) == (mode == ArenaMode::Policy)) => {
             let (net, id) = Checkpoint::load(path)?;
-            Ok((Some(net),id,config(budget,false)))
+            Ok((AgentWeights::Network(net),id,config(budget,false)))
         }
         _ => Err("search and zero-value require a checkpoint and positive simulation budget; policy requires a checkpoint and zero simulations; uniform requires no checkpoint and zero simulations".into()),
     }
@@ -61,10 +72,11 @@ pub fn arena(
     let [ca, ba] = &agents;
     let (candidate, a, cc) = load_agent(ca)?;
     let (baseline, b, bc) = load_agent(ba)?;
-    fn model(cp: &Option<Checkpoint>, mode: ArenaMode) -> Model<'_> {
+    fn model(cp: &AgentWeights, mode: ArenaMode) -> Model<'_> {
         match cp {
-            Some(cp) => Model::Network(&cp.net, mode == ArenaMode::ZeroValue),
-            None => Model::Uniform,
+            AgentWeights::Network(cp) => Model::Network(&cp.net, mode == ArenaMode::ZeroValue),
+            AgentWeights::Actor(actor) => Model::Actor(actor),
+            AgentWeights::Uniform => Model::Uniform,
         }
     }
     let mut results = ArenaResult {

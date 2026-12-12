@@ -136,6 +136,11 @@ pub(super) fn publish(path: &Path, bytes: &[u8]) -> Result<(), String> {
     }
     static TEMP: AtomicU64 = AtomicU64::new(0);
     let parent = path.parent().ok_or("missing artifact parent")?;
+    let parent = if parent.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        parent
+    };
     let name = path
         .file_name()
         .and_then(|n| n.to_str())

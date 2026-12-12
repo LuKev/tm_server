@@ -7,9 +7,12 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
            [--learning-rate F] [--momentum F] [--weight-decay F]
   run DIR --cycles N                 total cycle target; safe to repeat after interruption
   verify DIR                         validate natural replay and checkpoint lineage
+  reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
+  reproduce OUT [same options]       regenerate and compare the tape and checkpoint
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
-        MODE is search, zero-value, policy or uniform; use '-' for uniform weights.
+        MODE is search, zero-value, policy, actor or uniform; use '-' for uniform weights.
+        actor uses a REINFORCE checkpoint with zero leaf value (0 sims = raw policy).
   probe DIR --cycle N --position N --simulations N --nodes N --depth N
                                      read-only exact search at a verified replay position";
 
@@ -56,6 +59,7 @@ fn mode(x: String) -> Result<ArenaMode, String> {
         "search" => Ok(ArenaMode::Search),
         "zero-value" => Ok(ArenaMode::ZeroValue),
         "policy" => Ok(ArenaMode::Policy),
+        "actor" => Ok(ArenaMode::Actor),
         "uniform" => Ok(ArenaMode::Uniform),
         _ => Err(format!("unknown arena mode {x}")),
     }
@@ -72,6 +76,32 @@ fn execute(args: &[String]) -> Result<(), String> {
     let path = Path::new(direct);
     let stop = || false; // Process interruption leaves only committed stage files visible.
     match command.as_str() {
+        "reinforce" | "reproduce" => {
+            let mut f = Flags::new(rest)?;
+            let parent = f.0.remove("--parent");
+            let seed = f.get("--seed", None)?;
+            let games = f.get("--games", None)?;
+            let updates = f.get("--updates", None)?;
+            let rate = f.get("--learning-rate", None)?;
+            f.done()?;
+            let stats = engine::native::reinforce::segment(
+                path,
+                parent.as_deref().map(Path::new),
+                seed,
+                games,
+                rate,
+                updates,
+                command == "reproduce",
+            )?;
+            println!(
+                "runtime={} updates={} natural_games={} decisions={} draws={}",
+                hex(runtime_id()?),
+                stats.updates,
+                stats.games,
+                stats.decisions,
+                stats.draws
+            );
+        }
         "init" => {
             let mut f = Flags::new(rest)?;
             let cfg = RunConfig {

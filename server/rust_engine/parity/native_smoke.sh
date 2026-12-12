@@ -20,6 +20,17 @@ fi
 "$bin" verify "$root" | grep -F 'cycles=2 natural_games=4 learner_updates=4 pending_positions=None'
 "$bin" run "$root" --cycles 2 | grep -Fx 'verified through cycle 2'
 
+policy=(--seed 781 --games 4 --updates 2 --learning-rate .01)
+"$bin" reinforce "$root/actor" "${policy[@]}" | grep -F 'updates=2 natural_games=8'
+"$bin" reproduce "$root/actor" "${policy[@]}"
+"$bin" reinforce "$root/child" --parent "$root/actor" "${policy[@]}" | grep -F 'updates=4 natural_games=8'
+"$bin" reproduce "$root/child" --parent "$root/actor" "${policy[@]}"
+if "$bin" reproduce "$root/child" "${policy[@]}"; then
+    echo 'unrelated actor lineage unexpectedly verified' >&2
+    exit 1
+fi
+"$bin" arena "$root/child" "$root/actor" --seed 91 --pairs 2 --simulations 0 --candidate-mode actor --baseline-mode actor | grep -F 'candidate_visits=0 baseline_visits=0'
+
 # Self-vs-self on identical starts and seeds must give complementary outcomes.
 report=$("$bin" arena "$root/weights-000002.native" "$root/weights-000002.native" --seed 55 --pairs 2 --simulations 2)
 printf '%s\n' "$report"
