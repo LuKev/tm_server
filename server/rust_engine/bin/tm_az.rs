@@ -8,7 +8,7 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
   run DIR --cycles N                 total cycle target; safe to repeat after interruption
   verify DIR                         validate natural replay and checkpoint lineage
   reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
-                [--recipe linear|baseline|local]
+                [--recipe linear|baseline|local|inventory]
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
@@ -90,6 +90,7 @@ fn execute(args: &[String]) -> Result<(), String> {
                 None | Some("linear") => Recipe::Linear,
                 Some("baseline") => Recipe::Baseline,
                 Some("local") => Recipe::Local,
+                Some("inventory") => Recipe::Inventory,
                 _ => return Err("unknown self-play recipe".into()),
             };
             f.done()?;

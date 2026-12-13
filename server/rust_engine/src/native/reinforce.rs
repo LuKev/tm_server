@@ -10,6 +10,7 @@ use std::path::Path;
 const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
 const LOCAL: &[u8; 8] = b"TMPOL003";
+const INVENTORY: &[u8; 8] = b"TMPOL004";
 const TAPE: &[u8; 8] = b"TMPGT001";
 
 // Categorical fields from the canonical move record crossed with its tag.
@@ -23,6 +24,9 @@ const CONTEXT: usize = 17 * (7 + 9);
 const CELL_KINDS: usize = 8 + 2 * 5;
 const TARGETS: usize = CONTEXT + 2 * 2 * CELL_KINDS;
 const LOCAL_STRIDE: usize = TARGETS + 2 * 7;
+const WITH_LOCAL: usize = WITH_VALUE + 26 * LOCAL_STRIDE;
+const BINS: usize = 8;
+const WALLET: usize = 6 * BINS;
 type Row = Vec<usize>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -30,6 +34,7 @@ pub enum Recipe {
     Linear,
     Baseline,
     Local,
+    Inventory,
 }
 
 impl Recipe {
@@ -37,7 +42,8 @@ impl Recipe {
         match self {
             Self::Linear => (MAGIC, SIZE),
             Self::Baseline => (ADVANTAGE, WITH_VALUE),
-            Self::Local => (LOCAL, WITH_VALUE + 26 * LOCAL_STRIDE),
+            Self::Local => (LOCAL, WITH_LOCAL),
+            Self::Inventory => (INVENTORY, WITH_LOCAL + 26 * 17 * WALLET),
         }
     }
 }
@@ -123,7 +129,7 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
         base + 102 + usize::from(home),
         base + 109 + cell,
     ];
-    if recipe == Recipe::Local {
+    if matches!(recipe, Recipe::Local | Recipe::Inventory) {
         let offset = WITH_VALUE + tag * LOCAL_STRIDE;
         indices.push(offset + 17 * round + arg);
         indices.push(offset + 17 * (7 + tile) + arg);
@@ -152,6 +158,26 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
                 }
             }
             indices.push(offset + TARGETS + slot * 7 + usize::from(b[13 + slot]));
+        }
+    }
+    // Interact each move class with the acting player's raw resource counts.
+    // All six fields use the same one-hot bins: 0, 1, ..., 6, 7 or more.
+    if recipe == Recipe::Inventory {
+        if let Stage::Play(g) = p.stage() {
+            let r = g.wallet(p.decision_owner()).resources;
+            let power = r.power;
+            let counts = [
+                r.coins,
+                r.workers,
+                r.priests,
+                power.one,
+                power.two,
+                power.three,
+            ];
+            let offset = WITH_LOCAL + (tag * 17 + arg) * WALLET;
+            for (j, n) in counts.into_iter().enumerate() {
+                indices.push(offset + j * BINS + (n as usize).min(BINS - 1));
+            }
         }
     }
     indices
@@ -366,10 +392,15 @@ impl Policy {
     /// Training provenance is a separate check: reproduce each segment.
     pub fn load(path: &Path) -> Result<(Self, [u8; 32]), String> {
         let bytes = artifact::read(path)?;
-        let recipe = [Recipe::Linear, Recipe::Baseline, Recipe::Local]
-            .into_iter()
-            .find(|r| bytes.starts_with(r.format().0))
-            .ok_or("unknown actor schema")?;
+        let recipe = [
+            Recipe::Linear,
+            Recipe::Baseline,
+            Recipe::Local,
+            Recipe::Inventory,
+        ]
+        .into_iter()
+        .find(|r| bytes.starts_with(r.format().0))
+        .ok_or("unknown actor schema")?;
         let (mut r, id) = artifact::open_frame(recipe.format().0, &bytes)?;
         let runtime = r.take()?;
         let _links = r.take::<64>()?;
@@ -520,8 +551,39 @@ mod tests {
     }
 
     #[test]
+    fn inventory_extends_local_rows_for_the_actual_decision_owner() {
+        let mut pos = Start::sample(42).position().unwrap();
+        let mut observed = [false; 2];
+        let mut rng = Random(7);
+        while pos.outcome(Player::First).is_none() {
+            let actions = pos.legal_actions();
+            for &a in &actions {
+                let local = row(&pos, a, Recipe::Local);
+                let full = row(&pos, a, Recipe::Inventory);
+                assert!(full.starts_with(&local));
+                let extra = &full[local.len()..];
+                match pos.stage() {
+                    Stage::Setup(_) => assert!(extra.is_empty()),
+                    Stage::Play(g) => {
+                        let player = pos.decision_owner();
+                        observed[player.index()] = true;
+                        assert_eq!(extra.len(), 6);
+                        assert!(extra
+                            .iter()
+                            .all(|&i| (WITH_LOCAL..Recipe::Inventory.format().1).contains(&i)));
+                        let coins = g.wallet(player).resources.coins;
+                        assert_eq!((extra[0] - WITH_LOCAL) % WALLET, coins.min(7) as usize);
+                    }
+                }
+            }
+            pos.apply(&actions[rng.index(actions.len())]).unwrap();
+        }
+        assert_eq!(observed, [true; 2]);
+    }
+
+    #[test]
     fn online_trace_matches_explicit_owner_returns() {
-        let mut p = Policy::initial(1, 8, 0.01, ZERO, Recipe::Local).unwrap();
+        let mut p = Policy::initial(1, 8, 0.01, ZERO, Recipe::Inventory).unwrap();
         p.update(&mut vec![], &mut Stats::default()).unwrap();
         let mut actual = vec![0.; p.weights.len()];
         let mut history = vec![];
