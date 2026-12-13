@@ -1,7 +1,7 @@
 # Checkpoint storage and restore
 
 Active runs use local `artifacts/az/`. Back up retained checkpoints to the
-private [Terra Mystica AI Drive folder](https://drive.google.com/drive/folders/1s70-PJaQogduYvCB7noQb8YAlm71QViU).
+private Terra Mystica AI Drive folder.
 Neither Git nor `/tmp` is checkpoint storage. Run only a pinned local copy.
 No native checkpoint has been promoted.
 
@@ -36,6 +36,69 @@ and weights including optimizer state, hashes, and paired reports.
 Verify remote downloads against the local hashes before considering a
 backup complete. Do not change Drive sharing or overwrite earlier packages.
 
+## Dec 12 on-policy actors
+
+For play, obtain the results archive from private storage.
+It contains the two `inventory-SEED-4096.play` files (304,510 bytes
+each), executable `width` for Apple Silicon, raw reports and `RESULTS.json`.
+See [move selection](terra-mystica-self-play.md#run-from-server) for
+building from source or playing a match. Local directory:
+`artifacts/az/iterative-20261212/`. No game server change is required.
+
+Each pg1–pg4 archive includes both seeds (121201, 121202), weights, Adam moments,
+complete move tapes, the pinned Apple Silicon executable and runner.
+Extract each into its own directory. All segments through 2,048 updates
+are included. To verify from uniform play, run `python3 train.py verify`
+for the linear actor
+or `python3 advantage.py verify` for the baseline actor.
+These commands replay training, not just a hash scan. Use the included
+binary for reproduction; a newer native runner can load a model for play.
+
+Downloaded SHA-256, `tm-policy-20261212-*.tar.gz`:
+
+| Suffix | Hash |
+| --- | --- |
+| results | `a22ecafc48943cabe2670b0eb07e6cc1f18d1ce67e3b3e9327b93125bd566bf5` |
+| pg1 | `b03fb58f3e9b7fd41238b6b10acde27210b1bd9157200f16b7366b833bb9ace7` |
+| pg2 | `96c71249d61ae24f059839afb45ab8d95a582cca4a7c91072983cc65cd25d26e` |
+| extended | `8ec725247c080122d41a879a65f07c56c0ad14f394366c9a930b146996866c0d` |
+| pg3 | `9c145f9914b52238a572845cac7b0dd699a3a6b41b0ecea57e3c78318c934636` |
+| pg4 | `e9603bdca11997d40e3db55154affa86a90ee390dc2e5fc3948e655aa9bbd34b` |
+| scale | `dc4022c8cf418025a4b973aca3b9fa7ac2f74471b0a887f0ea8373a79256cdf9` |
+| deep | `e2832344f89cc7ead3cd002b479f7f6bf485bb1ce13978a23b8249dd0f79f8ef` |
+| replication | `f432c884046795b543bf6ecf7eef214a42c5df6f3aa147a2cf03418218b7152a` |
+
+The `extended` archive continues pg2 through 4,096. Restore its two
+`long-*` directories and `verify_extension.py` beside pg2, then run
+`python3 verify_extension.py` after checking the parent segments.
+Use `python3 local.py verify` for pg3 and `python3 inventory.py verify`
+for pg4. Their checkpoints are in `pg3-SEED/STEP` and `pg4-SEED/STEP`.
+Place `scale-*` and `scale.py` next to pg3 and `deep-*` and `deep.py`
+next to pg4. Check their 3,072 and 4,096 segments with
+`python3 scale.py 121201 verify` or `python3 deep.py 121201 verify`;
+repeat with 121202. These scripts check existing snapshots; omitting
+`verify` requests new training.
+
+The replication archive is separate: `python3 replicate.py verify`
+regenerates both fresh seeds (82501/82502) through update 1,024. Run
+`python3 replicate.py score` for the fixed 32-simulation comparisons.
+With no reports in the directory, score runs all 1,024 matches.
+
+Audit summary: 66 published segments, 1,966,080 training games,
+242,941,994 decisions; 234 arena blocks, 152 comparisons, 63,232 natural
+evaluation games. The 31,616 evaluation start seeds were distinct from
+the 655,360 unique training start seeds (recipes share streams). This
+checks seeds, not uniqueness of every game state. No final suite use.
+The replications regenerated training byte-for-byte. Other lineages
+passed frame, parent, tape, terminal-record and optimizer checks.
+
+For `python3 results.py verify` restore the evidence directory including
+all move tapes from the training packs. Keep the November 29 candidate
+folders in the sibling `continual-strength-20261129/` for CNN IDs.
+Use the scripts from results, not older copies in training archives.
+The summary SHA-256 is
+`2221587d6fb4db89e79d06ab32790333a6c9d963f8d558484d220f1b0cd2fa43`.
+
 ## Learning-rate sweep
 
 The [sweep](terra-mystica-learning-rate.md) saved twelve diagnostic weights.
@@ -65,7 +128,7 @@ checkpoint archives per arm (`c0-c2`, `c3-c4`). The pinned binary and all
 eight checkpoint archives matched SHA-256 on download; all four local
 restores passed native verification through cycle 4. Read the experiment's
 `DRIVE-CHECKPOINTS.json` for exact package names, digests and file links.
-The [results archive](https://drive.google.com/file/d/15P_4RPq2kIjDwQmHuwRCftChLN4gA5yG/view?usp=drivesdk) includes
+The results archive includes
 that receipt and all arena stdout, metrics and audits (verified SHA-256:
 `069e44fce2aedb9ed6a77306cf34600bb115b9c4a983341f18496645da799533`).
 

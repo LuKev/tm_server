@@ -14,13 +14,21 @@ seed Rust runs. See [the archive index](terra-mystica-experiment-history.md).
    did not establish transfer. Do not interpret the old [mixed-model arenas](terra-mystica-continual-strength.md)
    as matches between independent agents. Bind one evaluator per tree.
 3. **Measure self-play gains.** [Direct policy learning](terra-mystica-self-play.md)
-   is now the active experiment. Compare successive versions at a common
-   search budget, on fresh seat-swapped setups across training seeds.
+   replicated gains twice on fresh linear seeds. The inventory actor
+   improved from 2,048 to 4,096 updates on both development seeds with
+   and without search. Use the 4,096 actors as comparison opponents.
    Use losses as diagnostics, not gates. Keep the final suite separate.
 4. **Scale after strength.** Profile complete training cycles; compare
    larger models or deeper self-play at equal training compute and common
    evaluation budgets. Keep a larger model only if it buys strength per
    compute, not just lower loss or higher throughput.
+
+Next isolate model capacity from training length. At a matched CPU
+budget compare continued inventory training against a small nonlinear
+actor trained from scratch with the same terminal-WDL objective. Measure
+both against the frozen inventory actors and each other at 0 and 32
+visits. Fix the training seeds, resource accounting, paired starts and
+uncertainty calculation before running. This is a proposal, not a job.
 
 Keep the [AlphaZero](../paper.pdf) visit-target CNN as a separate baseline.
 Both approaches learn only from iterative self-play. No exam games, expert

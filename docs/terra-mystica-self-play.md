@@ -1,5 +1,16 @@
 # Direct policy learning in 1v1 Terra Mystica
 
+**Use the 4,096-update inventory actor.** The
+[additional training-length check](#additional-training-length-check)
+found repeated gains with and without search. Load
+`inventory-121201-4096.play` or `inventory-121202-4096.play` from the
+[results archive](terra-mystica-checkpoints.md#dec-12-on-policy-actors).
+Use 32 simulations to match the strength tests. The two exports are
+alternatives: 121201 scored 54.1% at 32 visits, 52.5% at 128 and 53.1%
+at rollout width two against 121202. None excluded a tie.
+
+## Learning rule
+
 We want more chances to learn from **completed games** on a single Mac.
 The Rust runner supports a second algorithm alongside AlphaZero. It starts
 uniformly and learns a softmax distribution over legal moves from terminal
@@ -163,6 +174,11 @@ model or stop a match early.
 | Contrast | 121201 W/D/L, score [interval] | 121202 W/D/L, score [interval] |
 | --- | --- | --- |
 | Inventory vs linear, 2,048 | 436/11/65, 86.2 [75.9, 96.6] | 421/9/82, 83.1 [72.8, 93.5] |
+| Inventory 4,096 vs 2,048 | 282/12/218, 56.3 [45.9, 66.6] | 303/10/199, 60.2 [49.8, 70.5] |
+| Inventory vs local, 4,096 | 330/7/175, 65.1 [54.8, 75.5] | 293/11/208, 58.3 [48.0, 68.6] |
+
+Only the combined changes cleared the paired criterion on both seeds.
+The two smaller effects were unresolved under this protocol.
 
 ### Additional training-length check
 
@@ -180,6 +196,18 @@ independent training replication.
 Each row has four blocks of 256 pairs. Arena seed:
 `202612280000 + 100*(seed−121201) + 10*(visits==32) + block`, blocks
 0 through 3. No checkpoint selection or early stopping.
+
+| Visits | Seed | W/D/L for 4,096 vs 2,048 | Score % [simultaneous 95%] |
+| ---: | --- | --- | --- |
+| 0 | 121201 | 1243/51/754 | 61.9 [57.0, 66.9] |
+| 0 | 121202 | 1267/52/729 | 63.1 [58.2, 68.1] |
+| 32 | 121201 | 1182/37/829 | 58.6 [53.6, 63.6] |
+| 32 | 121202 | 1260/56/732 | 62.9 [57.9, 67.9] |
+
+All four lower bounds exceeded 50%. The raw policies improved and the
+improvement survived search. Each later checkpoint learned from 262,144
+games vs 131,072 earlier. These 8,192 evaluation games were not reused
+in training.
 
 ## Playing strength at inference
 
