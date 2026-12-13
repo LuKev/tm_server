@@ -11,6 +11,7 @@ const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
 const LOCAL: &[u8; 8] = b"TMPOL003";
 const INVENTORY: &[u8; 8] = b"TMPOL004";
+const PLAY: &[u8; 8] = b"TMPLAY01";
 const TAPE: &[u8; 8] = b"TMPGT001";
 
 // Categorical fields from the canonical move record crossed with its tag.
@@ -38,6 +39,13 @@ pub enum Recipe {
 }
 
 impl Recipe {
+    fn recognize(bytes: &[u8]) -> Result<Self, String> {
+        [Self::Linear, Self::Baseline, Self::Local, Self::Inventory]
+            .into_iter()
+            .find(|r| bytes.starts_with(r.format().0))
+            .ok_or_else(|| "unknown actor schema".into())
+    }
+
     fn format(self) -> (&'static [u8; 8], usize) {
         match self {
             Self::Linear => (MAGIC, SIZE),
@@ -392,15 +400,25 @@ impl Policy {
     /// Training provenance is a separate check: reproduce each segment.
     pub fn load(path: &Path) -> Result<(Self, [u8; 32]), String> {
         let bytes = artifact::read(path)?;
-        let recipe = [
-            Recipe::Linear,
-            Recipe::Baseline,
-            Recipe::Local,
-            Recipe::Inventory,
-        ]
-        .into_iter()
-        .find(|r| bytes.starts_with(r.format().0))
-        .ok_or("unknown actor schema")?;
+        if bytes.starts_with(PLAY) {
+            let (mut r, id) = artifact::open_frame(PLAY, &bytes)?;
+            let recipe = Recipe::recognize(&r.take::<8>()?)?;
+            let _sources = r.take::<64>()?;
+            let temperature = f64::from_bits(r.long()?);
+            if !temperature.is_finite() || temperature <= 0. {
+                return Err("invalid play temperature".into());
+            }
+            let mut actor = Self::initial(0, 1, 1., ZERO, recipe)?;
+            for x in &mut actor.weights {
+                *x = f64::from_bits(r.long()?);
+                if !x.is_finite() {
+                    return Err("nonfinite play weight".into());
+                }
+            }
+            r.done()?;
+            return Ok((actor, id));
+        }
+        let recipe = Recipe::recognize(&bytes)?;
         let (mut r, id) = artifact::open_frame(recipe.format().0, &bytes)?;
         let runtime = r.take()?;
         let _links = r.take::<64>()?;
@@ -429,6 +447,46 @@ impl Policy {
         }
         Ok((model, id))
     }
+}
+
+/// Export weights only. For linear actors the mean weights give exactly
+/// the mean logits and mean pre-tanh value, with no extra inference work.
+pub fn export(
+    out: &Path,
+    source: &Path,
+    other: Option<&Path>,
+    temperature: f64,
+) -> Result<Digest, String> {
+    if !temperature.is_finite() || temperature <= 0. {
+        return Err("invalid play temperature".into());
+    }
+    let (mut a, first) = Policy::load(source)?;
+    let mut second = ZERO;
+    if let Some(other) = other {
+        let (b, id) = Policy::load(other)?;
+        if a.recipe != b.recipe {
+            return Err("cannot combine different policy schemas".into());
+        }
+        second = id;
+        for (x, y) in a.weights.iter_mut().zip(b.weights) {
+            *x = *x * 0.5 + y * 0.5;
+        }
+    }
+    let mut data = a.recipe.format().0.to_vec();
+    data.extend(first);
+    data.extend(second);
+    data.extend(temperature.to_le_bytes());
+    for (i, mut x) in a.weights.into_iter().enumerate() {
+        if !(SIZE..WITH_VALUE).contains(&i) {
+            x /= temperature;
+        }
+        if !x.is_finite() || !(x as f32).is_finite() {
+            return Err("nonfinite exported weight".into());
+        }
+        data.extend(x.to_le_bytes());
+    }
+    artifact::publish(out, &artifact::framed(PLAY, data))?;
+    Ok(Policy::load(out)?.1)
 }
 
 fn score_gradient(trace: &mut [f64], rows: &[Row], probs: &[f64], choice: usize, sign: f64) {
@@ -474,6 +532,9 @@ pub fn segment(
     let runtime = super::runtime_id()?;
     let (mut model, actor) = if let Some(path) = parent {
         let (p, id) = Policy::load(path)?;
+        if p.runtime == ZERO {
+            return Err("play-only weights cannot resume training".into());
+        }
         if (p.seed, p.games, p.rate, p.runtime, p.recipe) != (seed, games, rate, runtime, recipe) {
             return Err("incompatible parent actor, batch, learning rate or runtime".into());
         }
@@ -512,6 +573,38 @@ mod tests {
     use super::*;
 
     #[test]
+    fn exported_mean_and_temperature_leave_the_value_scale_unchanged() {
+        let dir = std::env::temp_dir().join(format!("native-export-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let a = dir.join("a");
+        let b = dir.join("b");
+        let play = dir.join("play");
+        for (path, seed) in [(&a, 43), (&b, 91)] {
+            let mut policy = Policy::initial(seed, 4, 0.01, [1; 32], Recipe::Inventory).unwrap();
+            policy.update(&mut vec![], &mut Stats::default()).unwrap();
+            artifact::publish(path, &policy.bytes(ZERO, ZERO)).unwrap();
+        }
+        assert!(export(&play, &a, Some(&b), 0.).is_err());
+        let id = export(&play, &a, Some(&b), 2.).unwrap();
+        let (avg, loaded_id) = Policy::load(&play).unwrap();
+        let x = Policy::load(&a).unwrap().0;
+        let y = Policy::load(&b).unwrap().0;
+        assert_eq!(loaded_id, id);
+        for (i, w) in avg.weights.iter().enumerate() {
+            let mean = (x.weights[i] + y.weights[i]) / 2.;
+            if (SIZE..WITH_VALUE).contains(&i) {
+                assert_eq!(*w, mean);
+            } else {
+                assert_eq!(*w, mean / 2.);
+            }
+        }
+        for file in [a, b, play] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
     fn saved_actor_plays_only_legal_moves_through_natural_completion() {
         let dir = std::env::temp_dir().join(format!("native-choose-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();
@@ -530,6 +623,27 @@ mod tests {
         )
         .unwrap();
         let (actor, _) = Policy::load(&path).unwrap();
+        let play = dir.join("portable");
+        export(&play, &path, None, 1.).unwrap();
+        let (portable, _) = Policy::load(&play).unwrap();
+        assert_eq!(actor.weights, portable.weights);
+        export(&play, &path, None, 1.).unwrap();
+        assert!(export(&play, &path, None, 2.).is_err());
+        assert!(segment(
+            &dir.join("invalid"),
+            Some(&play),
+            Training {
+                seed: 1212,
+                games: 8,
+                rate: 0.01,
+                updates: 1,
+                recipe: Recipe::Local
+            },
+            false,
+        )
+        .unwrap_err()
+        .contains("play-only"));
+        std::fs::remove_file(play).unwrap();
         let mut pos = Start::sample(781).position().unwrap();
         assert!(actor.choose(&pos, 1, 1, &|| true).is_err());
         assert!(actor.choose(&pos, 4097, 1, &|| false).is_err());
@@ -537,7 +651,7 @@ mod tests {
         while let Some(action) = actor.choose(&pos, steps % 3, 55, &|| false).unwrap() {
             assert!(pos.legal_actions().contains(&action));
             assert_eq!(
-                actor.choose(&pos, steps % 3, 55, &|| false).unwrap(),
+                portable.choose(&pos, steps % 3, 55, &|| false).unwrap(),
                 Some(action)
             );
             pos.apply(&action).unwrap();

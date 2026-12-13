@@ -10,6 +10,7 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
   reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
                 [--recipe linear|baseline|local|inventory]
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint
+  export OUT --source PATH [--average PATH] [--temperature F]   play-only actor
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
         MODE is search, zero-value, policy, actor, actor-zero or uniform; use '-' for uniform weights.
@@ -78,6 +79,20 @@ fn execute(args: &[String]) -> Result<(), String> {
     let path = Path::new(direct);
     let stop = || false; // Process interruption leaves only committed stage files visible.
     match command.as_str() {
+        "export" => {
+            let mut f = Flags::new(rest)?;
+            let source: String = f.get("--source", None)?;
+            let other = f.0.remove("--average");
+            let temperature = f.get("--temperature", Some(1.0))?;
+            f.done()?;
+            let id = engine::native::reinforce::export(
+                path,
+                Path::new(&source),
+                other.as_deref().map(Path::new),
+                temperature,
+            )?;
+            println!("play={}", hex(id));
+        }
         "reinforce" | "reproduce" => {
             let mut f = Flags::new(rest)?;
             let parent = f.0.remove("--parent");
