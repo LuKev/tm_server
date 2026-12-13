@@ -4,6 +4,7 @@ mod artifact;
 mod eval;
 pub mod reinforce;
 mod replay;
+mod rollout;
 mod run;
 pub mod transfer;
 
@@ -20,6 +21,12 @@ use crate::{
 #[derive(Clone, Copy)]
 enum Model<'a> {
     Actor(&'a reinforce::Policy, bool),
+    Rollout(
+        &'a reinforce::Policy,
+        u16,
+        &'a std::cell::Cell<u64>,
+        &'a dyn Fn() -> bool,
+    ),
     Network(&'a Network, bool),
     Uniform,
 }
@@ -32,6 +39,18 @@ impl Evaluator<NativePosition> for Model<'_> {
         requests
             .iter()
             .map(|request| match *self {
+                Model::Rollout(policy, width, count, stop) => {
+                    let (choice, steps) = policy.choose_rollout(request.position, width, stop)?;
+                    let index = request
+                        .actions
+                        .iter()
+                        .position(|a| Some(*a) == choice)
+                        .ok_or("rollout did not return a legal action")?;
+                    count.set(count.get() + steps);
+                    let mut logits = vec![0.; request.actions.len()];
+                    logits[index] = 1.;
+                    Ok(Evaluation { logits, value: 0. })
+                }
                 Model::Actor(policy, zero) => Ok(Evaluation {
                     logits: policy.logits(request.position, request.actions),
                     value: if zero {

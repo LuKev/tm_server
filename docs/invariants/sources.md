@@ -38,7 +38,7 @@ external platform contracts. Test files exercise the contract of their group.
 | `server/rust_engine/formal` | [operations and models](README.md) | Checkpoint.tla Confirmation.tla Construction.tla CultContract.tla CultSlots.tla Delivery.tla Navigation.tla PowerContract.tla ReplayContract.tla RoundContract.tla SearchContracts.tla Seating.tla SetupContract.tla Viewer.tla check.sh |
 | `server/rust_engine/parity` | [ai](ai.md) | native_smoke.sh network_fixture.rs rules_test.rs search_fixture.rs transfer_smoke.sh |
 | `server/rust_engine/src` | [ai](ai.md) | exact.rs features.rs lib.rs native.rs network.rs objective.rs search.rs self_play.rs tests.rs |
-| `server/rust_engine/src/native` | [ai](ai.md) | artifact.rs eval.rs reinforce.rs replay.rs run.rs transfer.rs |
+| `server/rust_engine/src/native` | [ai](ai.md) | artifact.rs eval.rs reinforce.rs replay.rs rollout.rs run.rs transfer.rs |
 | `server/rust_engine/src/network` | [ai](ai.md) | accelerate.rs learn.rs |
 | `server/sessions` | [server](server.md) | clock.rs lib.rs lobby.rs play.rs |
 | `server/tools` | [operations and models](README.md) | check_invariants.sh client_build_test.sh client_dependencies.sh client_playwright_test.sh scenarios.sh tm_router_dependencies.sh |

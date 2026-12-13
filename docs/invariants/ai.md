@@ -93,9 +93,22 @@ committed prefix → shared readers → verification or diagnostic report
   computation on the same platform. Arena mode `actor` permits 0–4096
   simulations. Version 1 has zero nonterminal value; version 2 learns
   owner-relative value on the same self-play games. Version 3 adds local
-  board observations and retains that baseline. An explicit return
+  board observations; version 4 adds the decision owner's resource counts.
+  Both retain the baseline. An explicit return
   calculation checks the online trace. `actor-zero` suppresses only the
   nonterminal evaluation during search.
+- AI39. `TMPLAY01` export stores finite inference weights, their recipe,
+  source frame IDs and a positive temperature. Average only matching
+  layouts. Divide policy weights but not value weights by temperature.
+  Play exports have no optimizer state and cannot resume training. A
+  digest detects corruption; reproducing an export needs its source files.
+- AI40. `native/rollout.rs` uses no PUCT visits. Rank by the frozen
+  actor's logits with canonical move bytes for ties. Compare up to N
+  moves by greedy continuations of that actor for both seats. Score each
+  terminal from the original decision owner, keep the first tied move and
+  stop at a win. Width one just plays the top choice. A cancelled or
+  incomplete simulation is an error. Count simulated moves separately
+  from tree visits and actual game decisions. This isn't minimax.
 
 - AI35. `parity/rules_test.rs` runs `parity/search_fixture.rs` over independent framed reference cases. Require successful execution, expected rows and complete consumption. Search allows 1e−7 absolute tolerance for prior and Q, with exact visits, keys and chosen policy. The setup, economy, cult, board, game and rounds drivers include checks for rejection without mutation, stable action encoding and duplicate keys. Fixture input is trusted.
 - AI36. `parity/network_fixture.rs` exercises both network sizes, recorded action orders, prediction, gradients and two optimizer steps against saved tensors. Comparison uses separate absolute and relative tolerances and checks end of each stream. This exercises the tensor math on recorded inputs.

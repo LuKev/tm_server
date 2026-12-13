@@ -13,7 +13,8 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
   export OUT --source PATH [--average PATH] [--temperature F]   play-only actor
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
         [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
-        MODE is search, zero-value, policy, actor, actor-zero or uniform; use '-' for uniform weights.
+        MODE is search, zero-value, policy, actor, actor-zero, rollout:N or uniform; use '-' for uniform weights.
+        rollout:N compares up to N actor moves by terminal play (0 PUCT simulations).
         actor uses a REINFORCE checkpoint (learned value if present; 0 sims = raw policy).
   probe DIR --cycle N --position N --simulations N --nodes N --depth N
                                      read-only exact search at a verified replay position";
@@ -63,6 +64,9 @@ fn mode(x: String) -> Result<ArenaMode, String> {
         "policy" => Ok(ArenaMode::Policy),
         "actor" => Ok(ArenaMode::Actor),
         "actor-zero" => Ok(ArenaMode::ActorZero),
+        _ if x.starts_with("rollout:") => Ok(ArenaMode::Rollout(
+            x[8..].parse().map_err(|_| "invalid rollout width")?,
+        )),
         "uniform" => Ok(ArenaMode::Uniform),
         _ => Err(format!("unknown arena mode {x}")),
     }
@@ -181,7 +185,13 @@ fn execute(args: &[String]) -> Result<(), String> {
             let pairs = f.get("--pairs", None)?;
             let candidate_mode = mode(f.get("--candidate-mode", Some("search".into()))?)?;
             let baseline_mode = mode(f.get("--baseline-mode", Some("search".into()))?)?;
-            let default_sims = |m| matches!(m, ArenaMode::Policy | ArenaMode::Uniform).then_some(0);
+            let default_sims = |m| {
+                matches!(
+                    m,
+                    ArenaMode::Policy | ArenaMode::Uniform | ArenaMode::Rollout(_)
+                )
+                .then_some(0)
+            };
             let sims = f.get("--simulations", default_sims(candidate_mode))?;
             let baseline_sims = f.get(
                 "--baseline-simulations",
@@ -208,6 +218,15 @@ fn execute(args: &[String]) -> Result<(), String> {
                 &stop,
             )?;
             println!("runtime={} candidate={} baseline={} seed={seed} simulations={sims} baseline_simulations={baseline_sims} candidate_mode={candidate_mode:?} baseline_mode={baseline_mode:?} pairs={pairs} natural_games={} decisions={} candidate_visits={} baseline_visits={}", hex(runtime_id()?), hex(a.candidate), hex(a.baseline), a.pairs.len()*2, a.decisions,a.visits[0],a.visits[1]);
+            if [candidate_mode, baseline_mode]
+                .iter()
+                .any(|m| matches!(m, ArenaMode::Rollout(_)))
+            {
+                println!(
+                    "candidate_rollout_steps={} baseline_rollout_steps={}",
+                    a.rollout_steps[0], a.rollout_steps[1]
+                );
+            }
             let mut counts = [0; 3];
             for (i, (pair, vp)) in a.pairs.iter().zip(&a.points).enumerate() {
                 println!(

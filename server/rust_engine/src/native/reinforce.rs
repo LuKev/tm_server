@@ -573,6 +573,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn rollout_trials_are_legal_owner_relative_and_interruptible() {
+        let p = Policy::initial(77, 1, 0.01, ZERO, Recipe::Linear).unwrap();
+        let mut pos = Start::sample(153).position().unwrap();
+        let calls = std::cell::Cell::new(0);
+        assert!(p
+            .choose_rollout(&pos, 2, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() >= 3
+            })
+            .is_err());
+        // On uniform logits, the continuation is the first canonical move.
+        // Compare each trial with an independent first-seat score and sign.
+        let mut seen = [false; 2];
+        let mut rng = Random(964);
+        while pos.outcome(Player::First).is_none() {
+            let mut legal = pos.legal_actions();
+            legal.sort_by_key(|a| a.bytes());
+            if legal.len() > 1 {
+                let who = pos.decision_owner();
+                seen[who.index()] = true;
+                let trial = |a: Move| {
+                    let mut next = pos.clone();
+                    next.apply(&a).unwrap();
+                    for _ in 0..1024 {
+                        if let Some(z) = next.outcome(Player::First) {
+                            return if who == Player::First {
+                                z as i8
+                            } else {
+                                -(z as i8)
+                            };
+                        }
+                        let first = next
+                            .legal_actions()
+                            .into_iter()
+                            .min_by_key(|a| a.bytes())
+                            .unwrap();
+                        next.apply(&first).unwrap();
+                    }
+                    panic!("reference did not finish");
+                };
+                let index = usize::from(trial(legal[1]) > trial(legal[0]));
+                let (choice, cost) = p.choose_rollout(&pos, 2, &|| false).unwrap();
+                assert_eq!(choice, Some(legal[index]));
+                assert!(cost > 0);
+            }
+            pos.apply(&legal[rng.index(legal.len())]).unwrap();
+        }
+        assert_eq!(seen, [true; 2]);
+        assert_eq!(p.choose_rollout(&pos, 2, &|| false).unwrap(), (None, 0));
+    }
+
+    #[test]
     fn exported_mean_and_temperature_leave_the_value_scale_unchanged() {
         let dir = std::env::temp_dir().join(format!("native-export-{}", std::process::id()));
         std::fs::create_dir(&dir).unwrap();

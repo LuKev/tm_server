@@ -15,6 +15,7 @@ pub struct ArenaResult {
     pub points: Vec<[[i64; 2]; 2]>,
     pub decisions: u64,
     pub visits: [u64; 2],
+    pub rollout_steps: [u64; 2],
     pub candidate: [u8; 32],
     pub baseline: [u8; 32],
 }
@@ -26,6 +27,7 @@ pub enum ArenaMode {
     Policy,
     Actor,
     ActorZero,
+    Rollout(u16),
     Uniform,
 }
 
@@ -46,6 +48,7 @@ fn load_agent(agent: &ArenaAgent<'_>) -> Result<(AgentWeights, Digest, Config), 
     use ArenaMode::*;
     let valid = match agent.mode {
         Uniform | Policy => budget == 0,
+        Rollout(width) => budget == 0 && width > 0,
         Search | ZeroValue => (1..=4096).contains(&budget),
         Actor | ActorZero => budget <= 4096,
     };
@@ -61,7 +64,7 @@ fn load_agent(agent: &ArenaAgent<'_>) -> Result<(AgentWeights, Digest, Config), 
             return Err("uniform mode requires '-' instead of a checkpoint".into())
         }
         (_, None) => return Err("missing agent checkpoint".into()),
-        (Actor | ActorZero, Some(path)) => {
+        (Actor | ActorZero | Rollout(_), Some(path)) => {
             let (actor, id) = super::reinforce::Policy::load(path)?;
             (AgentWeights::Actor(actor), id)
         }
@@ -89,10 +92,18 @@ pub fn arena(
     let [ca, ba] = &agents;
     let (candidate, a, cc) = load_agent(ca)?;
     let (baseline, b, bc) = load_agent(ba)?;
-    fn model(cp: &AgentWeights, mode: ArenaMode) -> Model<'_> {
+    fn model<'a>(
+        cp: &'a AgentWeights,
+        mode: ArenaMode,
+        count: &'a std::cell::Cell<u64>,
+        stop: &'a dyn Fn() -> bool,
+    ) -> Model<'a> {
         match cp {
             AgentWeights::Network(cp) => Model::Network(&cp.net, mode == ArenaMode::ZeroValue),
-            AgentWeights::Actor(actor) => Model::Actor(actor, mode == ArenaMode::ActorZero),
+            AgentWeights::Actor(actor) => match mode {
+                ArenaMode::Rollout(width) => Model::Rollout(actor, width, count, stop),
+                _ => Model::Actor(actor, mode == ArenaMode::ActorZero),
+            },
             AgentWeights::Uniform => Model::Uniform,
         }
     }
@@ -101,9 +112,11 @@ pub fn arena(
         points: Vec::new(),
         decisions: 0,
         visits: [0; 2],
+        rollout_steps: [0; 2],
         candidate: a,
         baseline: b,
     };
+    let steps = [std::cell::Cell::new(0), std::cell::Cell::new(0)];
     let mut rng = Random(seed ^ 0xf3cc_8242_cd93_41cc);
     for _ in 0..pairs {
         let starts = [Start::sample(rng.next_u64())];
@@ -112,8 +125,8 @@ pub fn arena(
         let mut points = [[0; 2]; 2];
         for seat in [Player::First, Player::Second] {
             let mut agents = [
-                (cc, model(&candidate, ca.mode)),
-                (bc, model(&baseline, ba.mode)),
+                (cc, model(&candidate, ca.mode, &steps[0], stop)),
+                (bc, model(&baseline, ba.mode, &steps[1], stop)),
             ];
             if seat == Player::Second {
                 agents.swap(0, 1);
@@ -150,6 +163,7 @@ pub fn arena(
         results.pairs.push(outcomes);
         results.points.push(points);
     }
+    results.rollout_steps = steps.map(|x| x.get());
     Ok(results)
 }
 
