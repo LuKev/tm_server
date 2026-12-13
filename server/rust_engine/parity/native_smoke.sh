@@ -31,6 +31,22 @@ if "$bin" reproduce "$root/child" "${policy[@]}"; then
 fi
 "$bin" arena "$root/child" "$root/actor" --seed 91 --pairs 2 --simulations 0 --candidate-mode actor --baseline-mode actor | grep -F 'candidate_visits=0 baseline_visits=0'
 
+# Rollout always considers the greedy action. Against that same fixed
+# continuation policy, its pair score cannot fall below one point.
+"$bin" reinforce "$root/inventory" "${policy[@]}" --recipe inventory
+"$bin" export "$root/player" --source "$root/inventory"
+match=(arena "$root/player" "$root/inventory" --seed 218 --pairs 2 --baseline-mode rollout:1)
+rollout=$("$bin" "${match[@]}" --candidate-mode rollout:2)
+grep -E '^candidate_rollout_steps=[1-9][0-9]* baseline_rollout_steps=0$' <<< "$rollout"
+awk '/^pair=/ {
+    if (($2 ~ /Loss/ && $3 !~ /Win/) || ($3 ~ /Loss/ && $2 !~ /Win/)) exit 1
+    pairs++
+} END { if (pairs != 2) exit 1 }' <<< "$rollout"
+if "$bin" "${match[@]}" --candidate-mode rollout:0; then
+    echo 'zero rollout width unexpectedly accepted' >&2
+    exit 1
+fi
+
 # Self-vs-self on identical starts and seeds must give complementary outcomes.
 report=$("$bin" arena "$root/weights-000002.native" "$root/weights-000002.native" --seed 55 --pairs 2 --simulations 2)
 printf '%s\n' "$report"
