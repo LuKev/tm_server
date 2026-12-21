@@ -40,7 +40,7 @@ const boardDimensions = (): { width: number; height: number; offsetX: number; of
   }
 }
 
-export async function clickHex(page: Page, q: number, r: number): Promise<void> {
+export async function clickHex(page: Page, q: number, r: number, touch = false): Promise<void> {
   const canvas = page.getByTestId('hex-grid-canvas')
   await canvas.scrollIntoViewIfNeeded()
   await expect(canvas).toBeVisible()
@@ -101,9 +101,8 @@ export async function clickHex(page: Page, q: number, r: number): Promise<void> 
   const clickX = geometry.left + (internalX / dims.width) * geometry.width
   const clickY = geometry.top + (internalY / dims.height) * geometry.height
 
-  await page.mouse.click(clickX, clickY, {
-    button: 'left',
-  })
+  if (touch) await page.touchscreen.tap(clickX, clickY)
+  else await page.mouse.click(clickX, clickY)
 }
 
 export async function clickCultSpot(page: Page, cultIndex: number, tileIndex: number): Promise<void> {

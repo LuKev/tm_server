@@ -466,6 +466,17 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
     await waitForPerformAction(page, 'undo_turn')
   })
 
+  test('shared turn with committed leech can confirm but cannot undo', async ({ page }) => {
+    await openGameWithState(page, makeBaseGameState({
+      currentTurn: 1,
+      pendingDecision: { type: 'post_action_free_actions', playerId: 'p1' },
+      canUndoTurn: false,
+    }))
+    await expect(page.getByTestId('turn-end-undo')).toBeDisabled()
+    await clickByTestId(page, 'turn-end-confirm')
+    await waitForPerformAction(page, 'confirm_turn')
+  })
+
   test('turn confirmation stays inline and local conversions still work during post-action free actions', async ({ page }) => {
     const state = makeBaseGameState({
       currentTurn: 1,
@@ -606,6 +617,40 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
     await expect(page.getByTestId('player-p1-upgrade-digging')).toBeVisible()
   })
 
+  test('next income shows cult contributions once and tracks remaining spades', async ({ page }) => {
+    const state = makeBaseGameState()
+    const income = { coins: 4, workers: 5, priests: 1, power: 3, spades: 0 }
+    state.nextRoundIncome = {
+      p1: { ...income, cult: { coins: 0, workers: 2, priests: 0, power: 0 } },
+    }
+    await openGameWithState(page, state)
+    const preview = page.getByTestId('player-summary-bar').locator('.summary-income')
+    await expect(preview).toHaveCount(0)
+    const options = page.getByTestId('player-options-panel')
+    if ((await options.getAttribute('open')) === null) await options.locator('summary').click()
+    const toggle = page.getByTestId('option-show-income-preview')
+    await toggle.click()
+    await waitForPerformAction(page, 'set_player_options', { showIncomePreview: true })
+    state.players.p1.options = { autoLeechMode: 'off', autoConvertOnPass: false, confirmActions: true, showIncomePreview: true }
+    await emitWs(page, { type: 'game_state_update', payload: state })
+    await expect(toggle).toBeChecked()
+    await expect(preview).toBeVisible()
+    await expect(preview.getByText('+5W', { exact: true })).toBeVisible()
+    await expect(preview).toContainText('(incl. +2W from cults)')
+    state.round.round = 6
+    for (const spades of [2, 1, 0]) {
+      state.pendingCultRewardSpades = { p1: spades }
+      state.nextRoundIncome.p1 = { ...income, spades }
+      await emitWs(page, { type: 'game_state_update', payload: state })
+      if (spades) {
+        await expect(preview).toContainText(spades === 2 ? '+2 cult spades' : '+1 cult spade')
+        await expect(preview).not.toContainText('incl.')
+      } else {
+        await expect(preview).toHaveCount(0)
+      }
+    }
+  })
+
   test('player options reflect state and emit set_player_options actions', async ({ page }) => {
     const state = makeBaseGameState({
       players: {
@@ -741,7 +786,8 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
         pendingLeechOffers: {},
       },
     })
-    await expect(page.getByTestId('game-decision-strip')).toContainText('Bob must use cult spades.')
+    await expect(page.getByTestId('game-decision-strip')).toContainText('Bob must resolve cult spades.')
+    await expect(page.getByTestId('discard-cult-spades')).toHaveCount(0)
   })
 
   test('selectable town tiles use the shared interaction outline on hover', async ({ page }) => {
@@ -789,7 +835,7 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
     await clickHex(page, 1, 0)
     await expect(page.getByTestId('game-decision-strip')).toContainText('Selected hex: A2')
     await page.getByTestId('hex-action-mode').selectOption('transform_build')
-    await page.getByTestId('hex-action-target-terrain').selectOption(String(TerrainType.Desert))
+    await page.getByTestId('hex-action-target-terrain').getByRole('button', { name: 'Desert' }).click()
     await clickByTestId(page, 'hex-action-submit')
     await waitForPerformAction(page, 'transform_build', {
       hex: { q: 1, r: 0 },
@@ -848,14 +894,14 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
       payload: {
         ...base,
         pendingDecision: { type: 'town_tile_selection', playerId: 'p1' },
-        pendingTownFormations: { p1: [{ hexes: [{ q: 0, r: 0 }] }] },
+        pendingTownFormations: { p1: [{ hexes: [{ q: 0, r: 0 }, { q: 1, r: 0 }] }] },
       },
     })
     await clearSentMessages(page)
-    await clickByTestId(page, `town-tile-${String(TownTileId.Vp7Workers2)}`, { allowForce: true })
-    await confirmAction(page)
-    await page.getByTestId('town-anchor-0-0').click()
-    await waitForPerformAction(page, 'select_town_tile', { tileType: TownTileId.Vp7Workers2, anchorHex: { q: 0, r: 0 } })
+    await clickByTestId(page, `town-tile-${String(TownTileId.Vp7Workers2)}`)
+    await expect(page.getByTestId('town-placement')).toBeVisible()
+    await clickHex(page, 1, 0)
+    await waitForPerformAction(page, 'select_town_tile', { tileType: TownTileId.Vp7Workers2, anchorHex: { q: 1, r: 0 } })
 
     await emitWs(page, {
       type: 'game_state_update',
@@ -923,7 +969,7 @@ test.describe('UI Action Contract (Playwright + mocked websocket)', () => {
     })
     await clearSentMessages(page)
     await clickHex(page, 1, 0)
-    await page.getByTestId('hex-action-target-terrain').selectOption(String(TerrainType.Wasteland))
+    await page.getByTestId('hex-action-target-terrain').getByRole('button', { name: 'Wasteland' }).click()
     await clickByTestId(page, 'hex-action-submit')
     await waitForPerformAction(page, 'use_cult_spade', {
       hex: { q: 1, r: 0 },

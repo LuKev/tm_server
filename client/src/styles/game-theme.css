@@ -74,6 +74,87 @@
   box-shadow: inset 0 3px var(--game-turn);
 }
 .game-theme .player-summary-card[data-local='true'] { border-left: 3px solid var(--game-accent); }
+.summary-identity { display: grid; min-width: 0; line-height: 1.15; }
+.summary-identity > * { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-identity strong + span { font-size: 11px; color: var(--game-text-muted); }
+.summary-income {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+  margin-top: 3px;
+  font-size: 0.7rem;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  color: var(--game-text-muted);
+}
+.game-theme .open-conversions {
+  position: fixed;
+  top: 11px;
+  right: 16px;
+  z-index: 35;
+  border: 1px solid #16446e;
+  border-radius: 24px;
+  min-height: 44px;
+  padding: 0 20px;
+  color: white;
+  background: var(--game-accent);
+  font-weight: 700;
+  box-shadow: 0 2px 8px #1234;
+  cursor: pointer;
+}
+.game-theme .open-conversions + .game-decision-strip { padding-right: 124px; }
+.game-theme .mobile-game-nav .open-conversions {
+  position: static;
+  flex: 1.35;
+  padding: 0;
+  border-radius: 4px;
+  box-shadow: none;
+}
+.exchange-wallet, .exchange-amount { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.exchange-wallet { background: var(--game-accent-soft); padding: 10px; border-radius: 6px; font-weight: 600; }
+.exchange-amount { margin: 12px 0; }
+.exchange-amount strong { margin-right: auto; }
+.exchange-list { display: grid; gap: 6px; margin-bottom: 10px; }
+.exchange-list button, .exchange-amount button {
+  min-height: 44px;
+  min-width: 44px;
+  background: white;
+  border: 1px solid var(--game-border);
+  border-radius: 6px;
+}
+.exchange-list button {
+  display: grid;
+  grid-template-columns: 1fr auto 1.3fr auto;
+  align-items: center;
+  text-align: left;
+  padding: 6px 10px;
+  gap: 10px;
+}
+.exchange-list button:enabled:hover, .exchange-amount button:enabled:hover { background: var(--game-accent-soft); }
+.terrain-wheel {
+  position: relative;
+  width: 192px;
+  height: 192px;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle, #fff 36%, #d6dad9 37%, #e6e8e4 62%, transparent 63%);
+}
+.terrain-wheel span { font-size: 13px; font-weight: 600; pointer-events: none; }
+.game-theme .terrain-wheel button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  border: 2px solid #19212b55;
+  padding: 0;
+  font-size: 20px;
+  font-weight: 800;
+}
+.game-theme .terrain-wheel button:enabled:hover { border-color: #19212b; }
+.game-theme .terrain-wheel button[aria-pressed=true] { box-shadow: 0 0 0 2px white, 0 0 0 4px #19212b; }
+.game-theme .terrain-wheel button:disabled { opacity: .25; }
+.game-theme .terrain-wheel button:focus-visible { outline-offset: 5px; }
 .game-theme .player-summary-resources {
   display: flex;
   align-items: center;
@@ -147,6 +228,9 @@
 }
 .game-theme .conversion-btn:disabled { opacity: .55; cursor: not-allowed; }
 .game-theme .conversion-btn:not(:disabled):hover { background: #194875; }
+.game-theme [data-testid='final-scoring-modal'] { max-width: 900px; }
+.game-theme [data-testid='final-scoring-modal'] table { overflow-wrap: normal; }
+.game-theme [data-testid='final-scoring-modal'] :is(th, td) { padding: 8px; }
 .game-theme .modal-container {
   background: var(--game-surface);
   color: var(--game-text);
@@ -200,10 +284,111 @@
   }
 }
 
-/* Keep the established md/lg composition on narrow screens. Generated grid
-   breakpoints can overlap panels whose minimum widths exceed the column count. */
-.game-theme { min-width: 1032px; }
+/* Replays still use the desktop grid. Live games switch to stacked panels. */
+.game-theme:has(.layout) { min-width: 1032px; }
 .game-theme .layout { min-width: 1000px; }
+.map-zoom { display: none; }
+
+.solo-activity {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-right: 136px;
+  background: var(--game-surface);
+  border-bottom: 1px solid var(--game-border);
+}
+.solo-activity > button { min-height: 44px; font-size: 14px; cursor: pointer; }
+.solo-recent { min-width: 0; flex: 1; display: flex; align-items: center; gap: 10px; padding: 0 8px; }
+.solo-recent b { color: var(--game-accent); flex: none; }
+.solo-recent span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.solo-takeback { padding: 0 12px; color: #884308; font-weight: 600; }
+.solo-moves li {
+  display: grid;
+  grid-template-columns: 42px 36px 1fr;
+  gap: 6px;
+  padding: 10px 8px;
+  align-items: baseline;
+  font-size: 14px;
+  border-bottom: 1px solid var(--game-border);
+}
+.solo-moves li[data-opponent='true'] { background: var(--game-accent-soft); }
+.solo-moves small { color: var(--game-text-muted); }
+@media (max-width: 1031px), (pointer: coarse) and (max-width: 1440px) {
+  .solo-activity { position: sticky; top: 45px; z-index: 34; padding: 0; }
+  .solo-activity ~ .game-decision-strip,
+  .game-theme:has(.solo-activity) .mobile-panels .game-panel { scroll-margin-top: 98px; }
+  .game-theme [data-testid='auction-setup-panel'] :is(input,button) { min-height: 44px; }
+  .mobile-panels .map-zoom { display: block; }
+  .mobile-panels [data-enlarged='true'] .hex-board-interaction { min-width: max(640px, 135vw); }
+  .game-theme [data-testid='game-screen'] { padding: 0 8px 24px; overflow-wrap: anywhere; }
+  .game-heading { margin-bottom: 8px; flex-wrap: wrap; }
+  .game-heading h1 { font-size: 18px; line-height: 1.3; }
+  .game-heading a { padding: 10px 4px; }
+  .game-heading button { display: none; }
+  .mobile-game-nav {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    background: var(--game-surface);
+    border-bottom: 1px solid var(--game-border);
+    margin-bottom: 8px;
+  }
+  .mobile-game-nav button {
+    flex: 1;
+    border: 0;
+    padding: 0;
+    background: transparent;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--game-accent);
+  }
+  .mobile-game-nav button:active { background: var(--game-accent-soft); }
+  .mobile-panels {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+  .mobile-panels > .game-panel { grid-column: 1 / -1; min-width: 0; }
+  .mobile-panels .game-panel, .game-decision-strip { scroll-margin-top: 52px; }
+  .game-theme :is(.mobile-game-nav, .game-decision-strip, .modal-footer, .game-board-container > div:first-child) button,
+  .game-theme [data-testid='player-options-panel'] label { min-height: 44px; }
+  .game-theme [data-testid='player-options-panel'] select { font-size: 16px; max-width: 70%; }
+  .mobile-panels [data-testid='player-summary-bar'] {
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)) !important;
+    height: auto !important;
+  }
+  .mobile-panels [data-panel='board'] { order: 1; }
+  .game-theme .mobile-panels [data-panel='board'] > .drag-handle + div { padding: 0; }
+  .mobile-panels .game-board-container { height: auto; }
+  .mobile-panels [data-testid='power-actions-section'] { flex: none; height: 104px; padding-top: 6px; }
+  .mobile-panels [data-panel='passing'] { order: 2; height: clamp(200px, 72vw, 320px); }
+  .mobile-panels [data-panel='playerBoards'] { order: 3; }
+  .mobile-panels .pb-resize-container { height: auto; }
+  .mobile-panels .pb-wrapper { flex-wrap: wrap; padding: 0; }
+  .mobile-panels .pb-board-area { max-width: 100%; overflow-x: auto; font-size: clamp(11px, 3vw, 14px); }
+  .mobile-panels .pb-upper-section { gap: 1em; }
+  .mobile-panels .pb-dwellings-row { gap: 0.4em; }
+  .mobile-panels .pb-conversions-col { flex: 1 0 min(100%, 285px); }
+  .mobile-panels .conversion-area { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .mobile-panels .conversion-btn { min-height: 44px; }
+  .mobile-panels .pb-favors-list { flex-flow: row wrap; }
+  .mobile-panels .pb-favor-tile { width: 92px; }
+  .mobile-panels :is([data-panel='cult'], [data-panel='scoring']) {
+    order: 4;
+    grid-column: span 1;
+  }
+  .mobile-panels [data-panel='cult'] > .drag-handle + div { flex: none; }
+  .mobile-panels .cult-tracks { max-width: 380px; margin-inline: auto; }
+  .mobile-panels [data-panel='scoring'] { max-height: 600px; }
+  .mobile-panels :is([data-panel='towns'], [data-panel='favor']) { order: 5; height: clamp(210px, 60vw, 360px); }
+}
+
+@media (max-width: 680px) {
+  .mobile-panels :is([data-panel='cult'], [data-panel='scoring']) { grid-column: 1 / -1; }
+  .mobile-panels [data-panel='scoring'] { height: 390px; }
+  .mobile-panels .pb-conversions-col { border: none; padding: 0; }
+}
 
 .game-theme .power-action-tile { position: relative; }
 .game-theme .power-action-tile[aria-pressed='true']::after {

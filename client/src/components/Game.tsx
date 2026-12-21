@@ -2,8 +2,10 @@ import { powerActionCost } from '../utils/powerActionCost'
 import { GamePanel } from './shared/GamePrimitives'
 import { usePowerSpadeDraft } from '../hooks/usePowerSpadeDraft'
 import { PowerSpadeControls } from './PowerSpadeControls'
+import { TerrainWheel, cultCost } from './TerrainWheel'
+import { ConversionMenu } from './Conversions'
 import { EndGameScoring } from './EndGameScoring'
-import { useParams } from 'react-router-dom'
+import { Link, useParams } from 'react-router-dom'
 import { useMemo, useEffect, useRef, useState } from 'react'
 import { GameBoard } from './GameBoard/GameBoard'
 import { ScoringTiles } from './GameBoard/ScoringTiles'
@@ -44,6 +46,30 @@ import { buildDisplayCoordinateMap, formatDisplayCoordinate } from '../utils/hex
 import { buildPendingDecisionView, formatActorList, getDecisionStripStatus } from '../utils/pendingDecision'
 
 const ResponsiveGridLayout = WidthProvider(Responsive)
+
+function GamePanels({ compact, ...grid }: React.ComponentProps<typeof ResponsiveGridLayout> & { compact: boolean }) {
+  if (compact) return <div className="mobile-panels layout-locked">{grid.children}</div>
+  return <ResponsiveGridLayout {...grid} />
+}
+
+const compactQuery = '(max-width: 1031px), (pointer: coarse) and (max-width: 1440px)'
+
+function useCompactGame() {
+  const [compact, setCompact] = useState(() => window.matchMedia?.(compactQuery).matches ?? false)
+  useEffect(() => {
+    const media = window.matchMedia?.(compactQuery)
+    if (!media) return
+    const update = () => { setCompact(media.matches) }
+    media.addEventListener('change', update)
+    return () => { media.removeEventListener('change', update) }
+  }, [])
+  return compact
+}
+
+function jumpToPanel(panel: string) {
+  const selector = panel === 'turn' ? '.game-decision-strip' : `[data-panel="${panel}"]`
+  document.querySelector(selector)?.scrollIntoView({ block: 'start' })
+}
 
 type ConfirmDialog = {
   title: string
@@ -243,6 +269,8 @@ export const Game = () => {
 
   const [confirmDialog, setConfirmDialog] = useState<ConfirmDialog | null>(null)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
+  const [showConversions, setShowConversions] = useState(false)
+  const [showHistory, setShowHistory] = useState(false)
   const [powerMode, setPowerMode] = useState<PendingPowerMode | null>(null)
   useEffect(() => {
     if (powerSpades.draft?.status === 'accepted') setPowerMode(null)
@@ -252,6 +280,11 @@ export const Game = () => {
   const [, setTreasurersDepositPriests] = useState(0)
 
   const [pendingHex, setPendingHex] = useState<{ q: number; r: number } | null>(null)
+  const [townToPlace, setTownToPlace] = useState<TownTileId | null>(null)
+  useEffect(() => { setTownToPlace(null) }, [gameId, gameState?.revision])
+  useEffect(() => {
+    if (pendingHex) jumpToPanel('turn')
+  }, [pendingHex])
   const [hexActionMode, setHexActionMode] = useState<'build' | 'transform_build' | 'transform_only' | null>(null)
   const [selectedTerrain, setSelectedTerrain] = useState<TerrainType>(TerrainType.Plains)
   const [selectedAcolytesCultTrack, setSelectedAcolytesCultTrack] = useState<CultType>(CultType.Fire)
@@ -322,6 +355,7 @@ export const Game = () => {
     setIsLayoutLocked,
     resetLayout,
   } = useGameLayout(numCards, 'game')
+  const compact = useCompactGame()
 
   useEffect(() => {
     if (isConnected && connectionGeneration > 0 && gameId) {
@@ -525,6 +559,11 @@ export const Game = () => {
   const pendingDecisionPlayerIds = pendingDecisionView.playerIds
   const pendingAuctionFactions = pendingDecisionView.auctionFactions
   const hasPendingDecisionForMe = pendingDecisionView.hasForLocalPlayer
+  useEffect(() => {
+    if (compact && (confirmDialog || hasPendingDecisionForMe || gameState?.setupSubphase === 'bonus_cards')) {
+      jumpToPanel('turn')
+    }
+  }, [compact, confirmDialog, hasPendingDecisionForMe, pendingDecisionType, gameState?.setupSubphase])
   const isFastAuctionBidDecisionForMe = pendingDecisionView.isFastAuctionBidForLocalPlayer
   const isOtherPlayerTurnConfirmationWindow = pendingDecisionView.isOtherPlayerTurnConfirmationWindow
   const isBlockingPendingDecisionForMe = pendingDecisionView.isBlockingLocalInteraction
@@ -722,6 +761,8 @@ export const Game = () => {
     const count = gameState?.pendingCultRewardSpades?.[localPlayerId]
     return typeof count === 'number' ? count : 0
   }, [gameState?.pendingCultRewardSpades, localPlayerId])
+  const canTransformCultSpades = pendingDecision?.canTransform !== false
+  const convertsCultSpades = localFactionType === FactionType.Acolytes || localFactionType === FactionType.Firewalkers
 
   useEffect(() => {
     if (hasPendingSpadesForMe > 0 && !canBuildWithPendingSpadeForMe && hexActionMode !== 'transform_only') {
@@ -957,6 +998,13 @@ export const Game = () => {
 
     if (isOtherPlayerTurnConfirmationWindow) return
 
+    if (townToPlace !== null && pendingTownAnchorOptions.length) {
+      if (pendingTownAnchorOptions.some(h => h.q === q && h.r === r)) {
+        placeTown({ q, r })
+      }
+      return
+    }
+
     if (powerMode?.type === 'children_place_power_tokens') {
       const mapHex = gameState.map?.hexes?.[`${String(q)},${String(r)}`]
       if (!mapHex || mapHex.terrain !== TerrainType.River) return
@@ -994,9 +1042,17 @@ export const Game = () => {
     }
 
     if (hasPendingCultSpadesForMe > 0) {
+      if (!canTransformCultSpades) return
+      const from = gameState.map.hexes[`${q},${r}`]?.terrain
+      const options = transformTerrainChoices.filter(({ id }) =>
+        cultCost(from, id, localHomeTerrain, localFactionType === FactionType.Giants) <= hasPendingCultSpadesForMe)
+      if (!options.length) {
+        setErrorMessage('Select a land hex you can transform with your remaining spades.')
+        return
+      }
       setPendingHex({ q, r })
       setHexActionMode('transform_only')
-      setSelectedTerrain(localHomeTerrain)
+      setSelectedTerrain(options.find(t => t.id === localHomeTerrain)?.id ?? options[0].id)
       return
     }
 
@@ -1009,6 +1065,7 @@ export const Game = () => {
 
     if (powerMode?.type === 'power_spade') {
       powerSpades.selectHex({ q, r })
+      if (compact) jumpToPanel('turn')
       return
     }
 
@@ -1250,22 +1307,17 @@ export const Game = () => {
     )
   }
 
-  const handleConversion = (playerId: string, conversionType: string): void => {
+  const handleConversion = (playerId: string, conversionType: string, quantity = 1): void => {
     if (!gameState || playerId !== localPlayerId || !canUseConversionWindow) return
 
-    queueConfirm('Confirm Conversion', `Execute conversion: ${conversionType}?`, () => {
-      performAction('conversion', { conversionType, amount: 1 })
-      setConfirmDialog(null)
-    })
+    const amount = conversionType === 'alchemists_coin_to_vp' ? 2 * quantity : quantity
+    performAction('conversion', { conversionType, amount })
   }
 
   const handleBurnPower = (playerId: string, amount: number): void => {
     if (!gameState || playerId !== localPlayerId || !canUseConversionWindow) return
 
-    queueConfirm('Confirm Burn Power', `Burn ${String(amount * 2)} power from Bowl II to gain ${String(amount)} power in Bowl III?`, () => {
-      performAction('burn_power', { amount })
-      setConfirmDialog(null)
-    })
+    performAction('burn_power', { amount })
   }
 
   const handleAdvanceShipping = (playerId: string): void => {
@@ -1522,6 +1574,7 @@ export const Game = () => {
     setCultChoiceContext('water2')
   }
 
+  const finalRound = gameState?.round?.round === 6
   const handlePassingTileClick = (cardType: BonusCardType): void => {
     if (!gameState || !localPlayerId) return
 
@@ -1563,8 +1616,7 @@ export const Game = () => {
       return
     }
 
-    if (!canInitiateTurnAction) return
-    if (owner) return
+    if (!canInitiateTurnAction || finalRound || owner) return
 
     const warning = hasUnspentOptionalActions
       ? ' You still have optional special actions or pending spades available.'
@@ -1645,12 +1697,11 @@ export const Game = () => {
       }
     }
 
-    if (!canInitiateTurnAction) return false
-    return !owner
+    return canInitiateTurnAction && !finalRound && !owner
   }
 
   const handlePassWithoutCard = (): void => {
-    if (!canInitiateTurnAction) return
+    if (!canInitiateTurnAction || !finalRound) return
     const warning = hasUnspentOptionalActions
       ? ' You still have optional special actions or pending spades available.'
       : ''
@@ -1683,51 +1734,26 @@ export const Game = () => {
     const pending = gameState?.pendingTownFormations as Record<string, unknown[] | undefined> | undefined
     const list = pending?.[localPlayerId] ?? []
     if (list.length === 0) return []
-    const firstTown = list[0]
-    if (firstTown == null || typeof firstTown !== 'object') return []
-    const record = firstTown as Record<string, unknown>
-    const rawHexes = (Array.isArray(record.hexes) ? record.hexes : Array.isArray(record.Hexes) ? record.Hexes : []) as unknown[]
-    return rawHexes.map(parseHexCoord).filter((hex): hex is HexCoord => hex != null)
+    return list.flatMap(town => {
+      if (!town || typeof town !== 'object') return []
+      const river = parseHexCoord('SkippedRiverHex' in town ? town.SkippedRiverHex : 'skippedRiverHex' in town ? town.skippedRiverHex : null)
+      if (river) return [river]
+      const hexes: unknown = 'Hexes' in town ? town.Hexes : 'hexes' in town ? town.hexes : null
+      if (!Array.isArray(hexes)) return []
+      return hexes.map(parseHexCoord).filter((h): h is HexCoord => h !== null)
+    })
   }, [gameState?.pendingTownFormations, localPlayerId])
 
-  const pendingTownSkippedRiverHex = useMemo((): HexCoord | null => {
-    if (!localPlayerId) return null
-    const pending = gameState?.pendingTownFormations as Record<string, unknown[] | undefined> | undefined
-    const list = pending?.[localPlayerId] ?? []
-    if (list.length === 0) return null
-    const firstTown = list[0]
-    if (firstTown == null || typeof firstTown !== 'object') return null
-    const record = firstTown as Record<string, unknown>
-    return parseHexCoord(record.skippedRiverHex ?? record.SkippedRiverHex)
-  }, [gameState?.pendingTownFormations, localPlayerId])
+  const placeTown = (anchorHex: HexCoord): void => {
+    if (townToPlace === null) return
+    performAction('select_town_tile', { tileType: townToPlace, anchorHex })
+    setTownToPlace(null)
+  }
 
   const handleTownTileClick = (tileId: TownTileId): void => {
-    const isMandatoryTownSelection = hasPendingDecisionForMe && pendingDecisionType === 'town_tile_selection'
-    const isOptionalDelayedTownSelection = !!localPlayerId && hasPendingTownFormationForMe
-    if (!isMandatoryTownSelection && !isOptionalDelayedTownSelection) return
-
-    if (pendingTownSkippedRiverHex != null) {
-      queueConfirm('Confirm Town Tile', `Take ${townTileLabel(tileId)}?`, () => {
-        performAction('select_town_tile', { tileType: tileId, anchorHex: pendingTownSkippedRiverHex })
-        setConfirmDialog(null)
-      })
-      return
-    }
-
-    if (pendingTownAnchorOptions.length === 0) return
-
-    openChoiceDialog(
-      'Choose Town Anchor',
-      `Place ${townTileLabel(tileId)} under which building?`,
-      pendingTownAnchorOptions.map((anchor) => ({
-        label: formatHexCoord(anchor),
-        onClick: () => {
-          performAction('select_town_tile', { tileType: tileId, anchorHex: anchor })
-          setConfirmDialog(null)
-        },
-        testId: `town-anchor-${String(anchor.q)}-${String(anchor.r)}`,
-      })),
-    )
+    if (!hasTownSelectionForMe || !pendingTownAnchorOptions.length) return
+    setTownToPlace(tileId)
+    jumpToPanel('board')
   }
 
   const isTownTileClickable = (_tileId: TownTileId, count: number): boolean => {
@@ -1908,6 +1934,8 @@ export const Game = () => {
   const selectedHexTerrain = pendingHex
     ? gameState?.map?.hexes?.[`${String(pendingHex.q)},${String(pendingHex.r)}`]?.terrain
     : undefined
+  const cultSpadesNeeded = (to: TerrainType) =>
+    cultCost(selectedHexTerrain, to, localHomeTerrain, localFactionType === FactionType.Giants)
   const isAcolytesVolcanoTransform = localFactionType === FactionType.Acolytes
     && !!pendingHex
     && (hexActionMode === 'transform_build' || hexActionMode === 'transform_only')
@@ -1942,6 +1970,7 @@ export const Game = () => {
       performAction('use_cult_spade', {
         hex: pendingHex,
         targetTerrain: selectedTerrain,
+        ...(cultSpadesNeeded(selectedTerrain) === 2 && localFactionType !== FactionType.Giants ? { spades: 2 } : {}),
       })
       closeHexModal()
       return
@@ -2031,10 +2060,36 @@ export const Game = () => {
     setUpgradeHex(null)
   }
 
+  const convertButton = localPlayer && gameState?.phase !== GamePhase.End && (
+    <button type="button" className="open-conversions" aria-haspopup="dialog"
+      onClick={() => { setShowConversions(true) }}>Convert</button>
+  )
+  const history = gameState?.soloHistory
+  const lastBot = history?.slice().reverse().find(row => row.player !== localPlayerId)
+  const undoSolo = () => {
+    setShowConversions(false)
+    setPendingHex(null)
+    setUpgradeHex(null)
+    setConfirmDialog(null)
+    setTownToPlace(null)
+    performAction('solo_undo')
+  }
   const decisionStrip = (
     <div className="game-decision-strip" data-testid="game-decision-strip">
-      <div className="game-decision-status" role="status">{decisionStripStatus}</div>
-      {confirmDialog ? (
+      <div className="game-decision-status" role="status">{gameState?.phase === GamePhase.End ? 'Game over' : decisionStripStatus}</div>
+      {townToPlace !== null && pendingTownAnchorOptions.length > 0 ? (
+        <div data-testid="town-placement" className="flex flex-wrap items-center gap-2">
+          <strong>Place {townTileLabel(townToPlace)}</strong>
+          <span>Click a highlighted hex on the map or choose its coordinates.</span>
+          {pendingTownAnchorOptions.map(anchor => (
+            <button key={formatHexCoord(anchor)} type="button" className="px-3"
+              data-testid={`town-anchor-${anchor.q}-${anchor.r}`} onClick={() => { placeTown(anchor) }}>
+              {formatHexCoord(anchor)}
+            </button>
+          ))}
+          <button type="button" className="px-3" onClick={() => { setTownToPlace(null) }}>Cancel</button>
+        </div>
+      ) : confirmDialog ? (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-slate-900">{confirmDialog.title}</div>
@@ -2126,39 +2181,18 @@ export const Game = () => {
           </div>
 
           {isHalflingsSpadeDecision && (
-            <div className="flex flex-wrap items-center gap-3">
-              <span className="text-sm text-slate-700">Choose terrain to transform to.</span>
-              <select
-                data-testid="hex-action-terrain-halflings"
-                value={selectedTerrain}
-                onChange={(e) => { setSelectedTerrain(Number(e.target.value) as TerrainType) }}
-                className="rounded border px-2 py-1 text-sm"
-              >
-                {TERRAIN_CHOICES.map((t) => (
-                  <option key={t.id} value={t.id}>{t.name}</option>
-                ))}
-              </select>
-            </div>
+            <TerrainWheel testId="hex-action-terrain-halflings" choices={TERRAIN_CHOICES}
+              selected={selectedTerrain} onChange={setSelectedTerrain} />
           )}
 
           {isCultSpadeDecision && (
-            <div className="flex flex-wrap items-end gap-4">
-              <div className="rounded border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
-                This action uses one cult reward spade and cannot build a dwelling.
+            <div className="flex flex-wrap items-center gap-4">
+              <TerrainWheel choices={transformTerrainChoices} selected={selectedTerrain}
+                disabled={id => cultSpadesNeeded(id) > hasPendingCultSpadesForMe} onChange={setSelectedTerrain} />
+              <div>
+                <strong>Use {cultSpadesNeeded(selectedTerrain)} of {hasPendingCultSpadesForMe} cult spades</strong>
+                <p>Transform only. No dwelling.</p>
               </div>
-              <label className="flex flex-col gap-1 text-sm text-slate-800">
-                <span className="font-medium">Target terrain</span>
-                <select
-                  data-testid="hex-action-target-terrain"
-                  value={selectedTerrain}
-                  onChange={(e) => { setSelectedTerrain(Number(e.target.value) as TerrainType) }}
-                  className="rounded border px-2 py-1"
-                >
-                  {transformTerrainChoices.map((t) => (
-                    <option key={t.id} value={t.id}>{t.name}</option>
-                  ))}
-                </select>
-              </label>
             </div>
           )}
 
@@ -2185,19 +2219,7 @@ export const Game = () => {
               )}
 
               {(hexActionMode === 'transform_build' || hexActionMode === 'transform_only') && (
-                <label className="flex flex-col gap-1 text-sm text-slate-800">
-                  <span className="font-medium">Target terrain</span>
-                  <select
-                    data-testid="hex-action-target-terrain"
-                    value={selectedTerrain}
-                    onChange={(e) => { setSelectedTerrain(Number(e.target.value) as TerrainType) }}
-                    className="rounded border px-2 py-1"
-                  >
-                    {transformTerrainChoices.map((t) => (
-                      <option key={t.id} value={t.id}>{t.name}</option>
-                    ))}
-                  </select>
-                </label>
+                <TerrainWheel choices={transformTerrainChoices} selected={selectedTerrain} onChange={setSelectedTerrain} />
               )}
               {isAcolytesVolcanoTransform && (
                 <label className="flex flex-col gap-1 text-sm text-slate-800">
@@ -2276,6 +2298,20 @@ export const Game = () => {
               Cancel
             </button>
           </div>
+        </div>
+      ) : isCultSpadeDecision ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-sm">
+          <span>{convertsCultSpades ? 'Convert your cult reward using your faction ability.'
+            : canTransformCultSpades ? 'Select a hex to transform without building, or forfeit your remaining spades.'
+            : 'No legal transformation is available.'}</span>
+          <button
+            type="button"
+            data-testid="discard-cult-spades"
+            className="rounded bg-emerald-800 px-3 py-3 font-medium text-white"
+            onClick={() => { performAction('discard_pending_spade', { count: hasPendingCultSpadesForMe }) }}
+          >
+            {convertsCultSpades ? 'Convert' : 'Forfeit'} {hasPendingCultSpadesForMe} cult spade{hasPendingCultSpadesForMe === 1 ? '' : 's'}
+          </button>
         </div>
       ) : hasPendingDecisionForMe && pendingDecisionType === 'town_cult_top_choice' ? (
         <div className="space-y-3">
@@ -2470,8 +2506,9 @@ export const Game = () => {
           <div className="flex items-center gap-2">
             <button
               data-testid="turn-end-undo"
-              className="rounded bg-amber-600 px-3 py-1 text-sm text-white"
-              onClick={() => { performAction('undo_turn') }}
+              disabled={!gameState?.canUndoSolo && gameState?.canUndoTurn === false}
+              className="rounded bg-amber-600 px-3 py-1 text-sm text-white disabled:opacity-50"
+              onClick={() => { if (gameState?.canUndoSolo) undoSolo(); else performAction('undo_turn') }}
             >
               Undo
             </button>
@@ -2487,6 +2524,9 @@ export const Game = () => {
       ) : pendingLeechOffersForMe.length > 0 ? (
         <div className="space-y-2">
           <div className="text-sm font-semibold text-slate-900">Leech Offer</div>
+          {history && localPlayerOptions.autoLeechMode !== 'off' && pendingLeechOffersForMe.some(o => Number(o.Amount ?? o.amount) === 1) && (
+            <p className="text-sm">Accepting can give the Cultists a cult step. Choose manually.</p>
+          )}
           {pendingLeechOffersForMe.map((offer, idx) => {
             const amount = Number(offer.Amount ?? offer.amount ?? 0)
             const vpCost = Math.max(0, amount - 1)
@@ -2514,7 +2554,9 @@ export const Game = () => {
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <div className="text-sm font-semibold text-slate-900">Please select a favor tile</div>
-            <div className="text-sm text-slate-700">A favor tile is required before your turn can continue.</div>
+            <div className="text-sm text-slate-700">{hasTownSelectionForMe
+              ? 'You can choose your town tile or your favor tile first.'
+              : 'A favor tile is required before your turn can continue.'}</div>
           </div>
         </div>
       ) : hasTownSelectionForMe ? (
@@ -2531,10 +2573,64 @@ export const Game = () => {
   return (
     <div className="min-h-screen bg-white p-4 text-gray-900" data-testid="game-screen">
       <div className="max-w-[1800px] mx-auto">
+        {showConversions && localPlayer && localPlayerId && (
+          <ConversionMenu player={localPlayer} faction={localFactionType}
+            undoTurn={isConnected && gameState?.canUndoSoloTurn ? undoSolo : undefined}
+            enabled={canUseConversionWindow && isConnected} error={errorMessage}
+            onClose={() => { setShowConversions(false) }}
+            convert={(id, amount) => {
+              if (id === 'burn') handleBurnPower(localPlayerId, amount)
+              else handleConversion(localPlayerId, id, amount)
+            }} />
+        )}
+        {!compact && convertButton}
+        {compact && (
+          <nav aria-label="Game sections" className="mobile-game-nav">
+            {convertButton}
+            {Object.entries({ turn: 'Turn', board: 'Map', passing: 'Cards', playerBoards: 'Players', cult: 'Cults', towns: 'Tiles' }).map(([panel, label]) => (
+              <button key={panel} type="button" onClick={() => { jumpToPanel(panel) }}>{label}</button>
+            ))}
+          </nav>
+        )}
+        {history && (
+          <div className="solo-activity">
+            <button type="button" className="solo-recent" onClick={() => { setShowHistory(true) }} aria-haspopup="dialog">
+              <b>Game log</b>
+              <span aria-live="polite">{lastBot ? `Bot · ${lastBot.text}` : 'No opponent moves yet'}</span>
+            </button>
+            {gameState?.canUndoSolo && !isTurnConfirmationWindowForMe && (
+              <button type="button" className="solo-takeback" onClick={undoSolo} disabled={!isConnected} title="Undo your entire turn and the bot’s replies">Undo</button>
+            )}
+            {showHistory && (
+              <Modal isOpen onClose={() => { setShowHistory(false) }} title="Game log" testId="solo-history">
+                {history.length === 0 && <p>No moves yet.</p>}
+                <ol className="solo-moves">
+                  {history.slice().reverse().map((entry, index) => (
+                    <li key={history.length - index} data-opponent={entry.player !== localPlayerId}>
+                      <small>{entry.round === 0 ? 'Setup' : `R${String(entry.round)}`}</small>
+                      <b>{entry.player === localPlayerId ? 'You' : 'Bot'}</b>
+                      <span>{entry.text}</span>
+                    </li>
+                  ))}
+                </ol>
+              </Modal>
+            )}
+          </div>
+        )}
         {decisionStrip}
-        <div className="flex justify-between items-center mb-4">
-          <h1 className="text-3xl font-bold text-gray-800">Terra Mystica - Game {gameId}</h1>
-          <div className="flex gap-2">
+        <div className="game-heading flex justify-between items-center mb-4">
+          <h1 className="text-3xl font-bold text-gray-800">
+            {gameId?.startsWith('solo-')
+              ? `You vs. ${gameState?.turnOrder?.find(id => id !== localPlayerId) ?? 'Engine'}`
+              : `Terra Mystica - Game ${gameId}`}
+          </h1>
+          <div className="flex items-center gap-2">
+            {gameState?.soloDebugCode && (
+              <span className="text-xs text-slate-600">Debug code: <code>{gameState.soloDebugCode}</code></span>
+            )}
+            {gameId?.startsWith('solo-') && (
+              <Link className="px-4 py-2 text-sm underline" to="/">Back to lobby</Link>
+            )}
             <button
               data-testid="layout-lock-toggle"
               onClick={() => { setIsLayoutLocked(!isLayoutLocked) }}
@@ -2562,9 +2658,9 @@ export const Game = () => {
         )}
 
         {localPlayer && (
-          <div className="mb-3 rounded border border-slate-300 bg-white px-3 py-2" data-testid="player-options-panel">
-            <div className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-600">Player Options</div>
-            <div className="flex flex-wrap items-center gap-3">
+          <details className="mb-3 rounded border border-slate-300 bg-white px-3 py-2" data-testid="player-options-panel" open={!compact}>
+            <summary className="text-xs font-semibold uppercase tracking-wide text-slate-600 cursor-pointer">Player Options</summary>
+            <div className="mt-2 flex flex-wrap items-center gap-3">
               <label className="flex items-center gap-2 text-sm text-slate-800">
                 <span>Auto Leech</span>
                 <select
@@ -2606,10 +2702,12 @@ export const Game = () => {
                   checked={localPlayerOptions.showIncomePreview}
                   onChange={(e) => { updatePlayerOptions({ showIncomePreview: e.target.checked }) }}
                 />
-                <span>Show Next Income</span>
+                <span>Show Next Income
+                  <small className="block text-slate-600">Includes cult rewards. Bonus cards count after passing.</small>
+                </span>
               </label>
             </div>
-          </div>
+          </details>
         )}
 
         {errorMessage && (
@@ -2666,13 +2764,7 @@ export const Game = () => {
           </div>
         )}
 
-        {(hasPendingCultSpadesForMe > 0) && (
-          <div className="mb-3 rounded border border-emerald-300 bg-emerald-50 px-4 py-2 text-sm text-emerald-900">
-            Pending cult reward spade: {String(hasPendingCultSpadesForMe)} remaining. Select a hex to transform (no dwelling build).
-          </div>
-        )}
-
-        {canInitiateTurnAction && (gameState?.round?.round ?? 0) >= 6 && (
+        {canInitiateTurnAction && finalRound && (
           <div className="mb-3 flex items-center justify-end">
             <button
               data-testid="pass-without-card"
@@ -2778,13 +2870,15 @@ export const Game = () => {
 
             {(isFastAuctionBidDecisionForMe) && (
               <div className="space-y-2">
-                <p className="text-sm text-slate-700">Set VP-reduction bids for all nominated factions:</p>
+                <p className="text-sm text-slate-700">{history ? 'The bot has sealed its bids. Bid 0–40 VP for each faction. The highest combined bids win. The first faction plays first.' : 'Set VP-reduction bids for all nominated factions:'}</p>
                 {pendingAuctionFactions.map((faction) => (
                   <div key={faction} className="flex items-center gap-2">
                     <span className="w-32 text-sm text-slate-800">{faction}</span>
                     <input
                       type="number"
                       data-testid={`fast-auction-bid-input-${faction}`}
+                      aria-label={`Bid for ${faction}`}
+                      inputMode="numeric"
                       min={0}
                       max={40}
                       value={fastAuctionBidInputs[faction] ?? 0}
@@ -2792,8 +2886,9 @@ export const Game = () => {
                         const value = Number(e.target.value)
                         setFastAuctionBidInputs((current) => ({ ...current, [faction]: Number.isFinite(value) ? value : 0 }))
                       }}
-                      className="w-24 rounded border border-slate-300 px-2 py-1 text-sm"
+                      className="w-20 rounded border border-slate-300 px-2 py-1 text-base"
                     />
+                    {history && <span>{40 - Math.min(40, Math.max(0, Math.trunc(fastAuctionBidInputs[faction] ?? 0)))} VP</span>}
                   </div>
                 ))}
                 <button
@@ -2808,7 +2903,8 @@ export const Game = () => {
           </div>
         )}
 
-        <ResponsiveGridLayout
+        <GamePanels
+          compact={compact}
           className={`layout ${isLayoutLocked ? 'layout-locked' : ''}`}
           layouts={layouts}
           breakpoints={{ lg: 1200, md: 996, sm: 768, xs: 480, xxs: 0 }}
@@ -2870,7 +2966,8 @@ export const Game = () => {
             <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-gray-50">
               <GameBoard
                 selectedPowerAction={powerMode?.type === 'power_spade' ? powerMode.actionType : undefined}
-                selectedHexes={powerMode?.type === 'power_spade'
+                selectedHexes={townToPlace !== null ? pendingTownAnchorOptions.map(h => `${h.q},${h.r}`)
+                  : powerMode?.type === 'power_spade'
                   ? [powerSpades.draft?.first, powerSpades.draft?.second].flatMap(target => target ? [`${String(target.hex.q)},${String(target.hex.r)}`] : [])
                   : pendingHex ? [`${String(pendingHex.q)},${String(pendingHex.r)}`] : []}
                 onHexClick={handleHexClick}
@@ -2929,7 +3026,7 @@ export const Game = () => {
             </div>
             <div className="flex-1 overflow-hidden">
               <PlayerBoards
-                onContentHeightChange={onPlayerBoardsHeightChange}
+                onContentHeightChange={compact ? undefined : onPlayerBoardsHeightChange}
                 canUseTurnActions={canInitiateTurnAction}
                 canUseConversions={canUseConversionWindow}
                 onConversion={handleConversion}
@@ -2968,7 +3065,7 @@ export const Game = () => {
               />
             </div>
           </GamePanel>
-        </ResponsiveGridLayout>
+        </GamePanels>
 
       </div>
 

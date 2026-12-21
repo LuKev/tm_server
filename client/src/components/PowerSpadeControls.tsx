@@ -1,6 +1,7 @@
 import { PowerActionType, TerrainType } from '../types/game.types'
 import type { usePowerSpadeDraft } from '../hooks/usePowerSpadeDraft'
 import { ActionButton } from './shared/GamePrimitives'
+import { TerrainWheel } from './TerrainWheel'
 
 export function PowerSpadeControls({ controller, cost, formatHex, terrainChoices, canSkip, onCancel }: {
   cost: number
@@ -25,13 +26,9 @@ export function PowerSpadeControls({ controller, cost, formatHex, terrainChoices
             onClick={() => { edit({ choosing: slot }); }}>
             {slot === 'first' ? 'First' : 'Second'} target: {target ? formatHex(target.hex) : 'choose on board'}
           </button>
-          {target && <label className="flex items-center gap-2">
-            Terrain
-            <select data-testid={slot === 'first' ? 'hex-action-target-terrain' : 'power-spade-second-terrain'}
-              value={target.terrain} onChange={event => { edit({ [slot]: { ...target, terrain: Number(event.target.value) as TerrainType } }); }}>
-              {terrainChoices.map(terrain => <option key={terrain.id} value={terrain.id}>{terrain.name}</option>)}
-            </select>
-          </label>}
+          {target && <TerrainWheel choices={terrainChoices} selected={target.terrain}
+            testId={slot === 'first' ? 'hex-action-target-terrain' : 'power-spade-second-terrain'}
+            onChange={terrain => { edit({ [slot]: { ...target, terrain } }); }} />}
           {slot === 'second' && target && <button type="button" onClick={() => { edit({ second: null, choosing: 'first' }); }}>Remove second target</button>}
         </div>
       })}

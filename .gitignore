@@ -10,6 +10,19 @@ server/bga_test
 
 # Local env
 .env
+.env.local
+.env.*.local
+
+# Private engine exports, training checkpoints and self-play tapes
+/server/web/models/
+*.play
+*.native
+*.tape
+*.safetensors
+*.ckpt
+*.pt
+*.pth
+*.onnx
 
 # E2E generated outputs
 client/e2e/artifacts/

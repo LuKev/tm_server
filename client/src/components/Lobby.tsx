@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useWebSocket } from '../services/WebSocketContext'
 import { useGameStore } from '../stores/gameStore'
 import { DEFAULT_MAP_CATALOG } from '../data/mapCatalog'
+import { FACTIONS } from '../data/factions'
 import type { CustomMapDefinition, MapSummary } from '../types/map.types'
 import { CustomMapEditor } from './CustomMapEditor'
 import { buildCustomMapHexes, createEmptyCustomMapDefinition } from '../utils/customMapUtils'
@@ -32,6 +33,16 @@ type LobbyErrorPayload = string | {
   error?: string
   gameId?: string
 }
+
+const engineLevels = [
+  { id: 1200, name: 'Apprentice', available: true },
+  { id: 1400, name: 'Good player', available: true },
+  { id: 1500, name: 'Strong player', available: true },
+  { id: 1600, name: 'Expert', available: true },
+  { id: 1700, name: 'Master', available: false },
+]
+const baseFactions = FACTIONS.filter(f => !f.isFanFaction && !f.isFireIceFaction)
+  .sort((a, b) => a.name.localeCompare(b.name))
 
 function formatLobbyError(payload: LobbyErrorPayload): string {
   if (typeof payload === 'string') {
@@ -67,6 +78,7 @@ export function Lobby(): React.ReactElement {
   const { isConnected, sendMessage, lastMessage, connectionStatus } = useWebSocket()
   const navigate = useNavigate()
   const gameState = useGameStore((state) => state.gameState)
+  const [previousGameId] = useState(gameState?.id)
   const storedLocalPlayerId = useGameStore((state) => state.localPlayerId)
   const [playerName, setPlayerName] = useState('')
   const [games, setGames] = useState<GameInfo[]>([])
@@ -84,6 +96,11 @@ export function Lobby(): React.ReactElement {
   const [enableFireIceFactions, setEnableFireIceFactions] = useState(false)
   const [fireIceScoring, setFireIceScoring] = useState<'off' | 'on' | 'random'>('off')
   const [lobbyError, setLobbyError] = useState<string | null>(null)
+  const [startingLevel, setStartingLevel] = useState<number | null>(null)
+  const [first, setFirst] = useState('random')
+  const [fastAuction, setFastAuction] = useState(false)
+  const [humanFaction, setHumanFaction] = useState('')
+  const [botFaction, setBotFaction] = useState('')
 
   const trimmedPlayerName = playerName.trim()
   const activePlayerName = trimmedPlayerName || storedLocalPlayerId?.trim() || ''
@@ -97,11 +114,12 @@ export function Lobby(): React.ReactElement {
   const effectiveNewGameName = newGameName.trim()
 
   useEffect(() => {
+    if (gameState?.id?.startsWith('solo-') && gameState.id === previousGameId) return
     if (gameState?.id && activePlayerName !== '' && gameState.players[activePlayerName] && gameState.started) {
       useGameStore.getState().bindLocalPlayerToGame(gameState.id, activePlayerName)
       void navigate(`/game/${gameState.id}`)
     }
-  }, [activePlayerName, gameState, navigate])
+  }, [activePlayerName, gameState, navigate, previousGameId])
 
   useEffect(() => {
     if (lastMessage === null) return
@@ -114,6 +132,7 @@ export function Lobby(): React.ReactElement {
       } else if (msg.type === 'available_maps') {
         setAvailableMaps(Array.isArray(msg.payload) ? msg.payload as MapSummary[] : DEFAULT_MAP_CATALOG)
       } else if (msg.type === 'error') {
+        setStartingLevel(null)
         setLobbyError(formatLobbyError((msg.payload ?? '') as LobbyErrorPayload))
       } else if (msg.type === 'game_left') {
         setLobbyError(null)
@@ -124,6 +143,8 @@ export function Lobby(): React.ReactElement {
   useEffect(() => {
     if (isConnected) {
       sendMessage({ type: 'list_games' })
+    } else {
+      setStartingLevel(null)
     }
   }, [isConnected, sendMessage])
 
@@ -138,6 +159,14 @@ export function Lobby(): React.ReactElement {
       default:
         return 'lobby-status-dot-disconnected'
     }
+  }
+
+  const playEngine = (level: number): void => {
+    if (!trimmedPlayerName || joinedGameId || startingLevel !== null) return
+    useGameStore.getState().setLocalPlayerId(trimmedPlayerName)
+    setStartingLevel(level)
+    setLobbyError(null)
+    sendMessage({ type: 'create_solo', payload: { creator: trimmedPlayerName, level, first, humanFaction, botFaction, fastAuction } })
   }
 
   const handleCreateGame = (overrides?: { maxPlayers?: number }): void => {
@@ -198,6 +227,7 @@ export function Lobby(): React.ReactElement {
               id="lobby-player-name"
               type="text"
               data-testid="lobby-player-name"
+              disabled={startingLevel !== null}
               value={playerName}
               onChange={(e) => { setPlayerName(e.target.value) }}
               className="lobby-input"
@@ -218,6 +248,61 @@ export function Lobby(): React.ReactElement {
               <span>Leave to join or create another game.</span>
             </div>
           )}
+
+          <section className="lobby-section lobby-section-split" aria-label="Play against the engine">
+            <div className="lobby-section-heading">
+              <h2>Play against the engine</h2>
+              <span className="lobby-label">1v1 · Base map</span>
+            </div>
+            <div className="solo-setup">
+              <label className="lobby-field-stack">Faction assignment
+                <select className="lobby-select" value={fastAuction ? 'fast' : 'fixed'} onChange={e => { setFastAuction(e.target.value === 'fast') }}>
+                  <option value="fixed">Fixed · 20 VP</option>
+                  <option value="fast">Fast auction</option>
+                </select>
+              </label>
+              {!fastAuction && <label className="lobby-field-stack">First player
+                <select className="lobby-select" value={first} onChange={e => { setFirst(e.target.value) }}>
+                  <option value="random">Random</option>
+                  <option value="human">You</option>
+                  <option value="bot">Computer</option>
+                </select>
+              </label>}
+              {[
+                { label: fastAuction ? 'First faction' : 'Your faction', value: humanFaction, other: botFaction, set: setHumanFaction },
+                { label: fastAuction ? 'Second faction' : 'Computer faction', value: botFaction, other: humanFaction, set: setBotFaction },
+              ].map(({ label, value, other, set }) => {
+                const taken = baseFactions.find(f => f.type === other)?.homeTerrain
+                return <label key={label} className="lobby-field-stack">{label}
+                  <select className="lobby-select" value={value} onChange={e => { set(e.target.value) }}>
+                    <option value="">Random</option>
+                    {baseFactions.map(f => <option key={f.id} value={f.type} disabled={f.homeTerrain === taken}>{f.name}</option>)}
+                  </select>
+                </label>
+              })}
+            </div>
+            {fastAuction && <p className="lobby-label">Bid for either faction. The first faction plays first. Each winner starts at 40 VP minus their own bid.</p>}
+            <div className="lobby-levels">
+              {engineLevels.map(({ id: level, name, available }) => {
+                return (
+                  <button
+                    key={level}
+                    className="lobby-button lobby-button-secondary"
+                    disabled={!available || !isConnected || !trimmedPlayerName || joinedGameId !== null || startingLevel !== null}
+                    onClick={() => { playEngine(level) }}
+                  >
+                    {name}
+                    <small>{available ? (startingLevel === level ? 'Starting…' : 'Play') : 'Coming soon'}</small>
+                  </button>
+                )
+              })}
+            </div>
+            <span className="lobby-label">
+              {!trimmedPlayerName && 'Enter your name to play. '}
+              Expert uses 256 simulations per decision. Other levels use 128.
+              {' '}Solo moves are logged privately for debugging, not training.
+            </span>
+          </section>
 
           <div className="lobby-section lobby-section-split">
             <div className="lobby-section-heading">

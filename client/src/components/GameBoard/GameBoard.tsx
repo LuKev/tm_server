@@ -32,6 +32,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
   const gameState = useGameStore(s => s.gameState);
   const localPlayerId = useGameStore(s => s.localPlayerId);
   const [hoveredHex, setHoveredHex] = useState<string | null>(null);
+  const [enlarged, setEnlarged] = useState(false);
 
   const [showCoords, setShowCoords] = useState(() => {
     try {
@@ -108,7 +109,15 @@ export const GameBoard: React.FC<GameBoardProps> = ({
 
   return (
     <div className="game-board-container bg-white rounded-lg shadow-md p-4 flex flex-col gap-4 h-full w-full overflow-y-auto" data-testid="game-board">
-      <div className="flex justify-end">
+      <div className="flex justify-end gap-2">
+        <button
+          type="button"
+          className="map-zoom rounded border border-slate-300 px-3 text-xs font-medium"
+          aria-pressed={enlarged}
+          onClick={() => { setEnlarged(!enlarged); }}
+        >
+          {enlarged ? 'Fit map' : 'Enlarge map'}
+        </button>
         <button
           type="button"
           data-testid="hex-markings-toggle"
@@ -119,7 +128,7 @@ export const GameBoard: React.FC<GameBoardProps> = ({
           {showCoords ? 'Hide hex markings' : 'Show hex markings'}
         </button>
       </div>
-      <div className="overflow-auto flex-shrink-0">
+      <div className="overflow-auto flex-shrink-0" data-enlarged={enlarged}>
         <HexGridCanvas
           testId="hex-grid-canvas"
           hexes={currentHexes}

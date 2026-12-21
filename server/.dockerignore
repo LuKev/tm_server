@@ -9,4 +9,11 @@
 !core/
 !sessions/
 !web/
+!rust_engine/BUILD.bazel
+!rust_engine/src/
+# Bazel expands test file globs when loading the engine package.
+!rust_engine/parity/fixtures/rules/*.gz
+!rust_engine/parity/fixtures/network/*.gz
+!rust_engine/formal/*.cfg
+!rust_engine/formal/*.tla
 !replay/

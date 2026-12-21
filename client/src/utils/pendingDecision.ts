@@ -108,7 +108,7 @@ export const getDecisionStripStatus = ({
 
   switch (pendingDecision.type) {
     case 'cult_reward_spade':
-      return actorText([pendingDecision.playerId ?? ''], 'must use cult spades.')
+      return actorText([pendingDecision.playerId ?? ''], 'must resolve cult spades.')
     case 'spade_followup':
       return actorText([pendingDecision.playerId ?? ''], 'must resolve pending spades.')
     case 'post_action_free_actions':

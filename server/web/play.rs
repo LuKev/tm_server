@@ -172,7 +172,7 @@ fn variant<const N: usize>(
     Ok(Some(Command::Play(Action::Variant(action))))
 }
 
-fn run<const N: usize>(s: &mut Session<N>, seat: usize, c: Command) -> Result<()> {
+pub(crate) fn run<const N: usize>(s: &mut Session<N>, seat: usize, c: Command) -> Result<()> {
     s.execute(seat, c, "", None, now())
         .map(|_| ())
         .map_err(|e| match e {
@@ -221,6 +221,27 @@ pub fn execute<const N: usize>(
         }
     }
     s.set_confirmation(seat, opts[seat]["confirmActions"] == true);
+    if let Command::Play(Action::Reward(RewardAction::CultSpade { at, terrain })) = c {
+        // The table commits the cloned session only if both single steps succeed.
+        // Giants already spend two spades in one native action.
+        match p.get("spades").map(byte).transpose()?.unwrap_or(1) {
+            1 => (),
+            2 if factions[seat] != Faction::Giants => {
+                let from = *s.state().terrain().get(&at).ok_or("unknown hex")?;
+                let via = match (from, terrain) {
+                    (0..=6, 0..=6) if (from + 2) % 7 == terrain => (from + 1) % 7,
+                    (0..=6, 0..=6) if (from + 5) % 7 == terrain => (from + 6) % 7,
+                    _ => return Err("Choose a terrain two steps away."),
+                };
+                run(
+                    s,
+                    seat,
+                    Command::Play(Action::Reward(RewardAction::CultSpade { at, terrain: via })),
+                )?;
+            }
+            _ => return Err("Invalid cult spade count."),
+        }
+    }
     if let Command::Play(Action::Economic(EconomicAction::Pass(choice))) = c {
         let shipping = match p
             .get("snowShamansUpgrade")
@@ -262,8 +283,26 @@ pub fn execute<const N: usize>(
             spend,
         };
     }
+    // An accepted leech commits the build. Undoing a later free action can
+    // leave a free-action window without an uncommitted turn to confirm.
+    if c == Command::Confirm && s.confirmation().is_none() && s.state().after_main_action() {
+        c = Command::Play(Action::Economic(EconomicAction::FinishTurn));
+    }
+    if c == Command::Undo && !s.can_undo() && opts[seat]["legacyLeech"] != true {
+        return Err("nothing to undo");
+    }
     run(s, seat, c)?;
     automatic(s, opts, factions)
+}
+
+pub(crate) fn cult_spades<const N: usize>(g: &Game<usize, N>) -> Option<(usize, u8)> {
+    match (g.decision(), g.rounds().phase()) {
+        (
+            tm_core::game::Decision::CultSpades(i),
+            tm_core::rounds::Phase::CultSpades { remaining, .. },
+        ) => Some((i, remaining[i])),
+        _ => None,
+    }
 }
 
 pub fn automatic<const N: usize>(
@@ -280,13 +319,24 @@ pub fn automatic<const N: usize>(
         let power = g.wallet(o.to).resources.power;
         let saturated = g.rounds().passed().contains(&o.to)
             && g.income_preview(o.to).power >= power.one * 2 + power.two;
-        let action = if saturated || (mode == "decline_vp" && o.amount() > 1) {
+        let legacy = opts[o.to]["legacyLeech"] == true;
+        let amount = if legacy {
+            o.amount()
+        } else {
+            o.maximum(g.wallet(o.to))
+        };
+        let action = if mode == "accept_1" && !legacy {
+            if amount != 1 {
+                break;
+            }
+            Response::AcceptMaximum
+        } else if saturated || (mode == "decline_vp" && amount > 1) {
             Response::Decline
         } else if mode == "decline_vp"
             || mode
                 .strip_prefix("accept_")
                 .and_then(|n| n.parse().ok())
-                .is_some_and(|n: u32| n >= o.amount())
+                .is_some_and(|n: u32| n >= amount)
         {
             Response::AcceptMaximum
         } else {
@@ -297,6 +347,16 @@ pub fn automatic<const N: usize>(
             o.to,
             Command::Play(Action::Reward(RewardAction::Leech(action))),
         )?;
+    }
+    // Play the forced discard through the session so history, undo and the bot agree.
+    if let Some((i, 1)) = cult_spades(s.state()) {
+        if factions[i] == Faction::Giants && opts[i]["legacyCultSpades"] != true {
+            run(
+                s,
+                i,
+                Command::Play(Action::Economic(EconomicAction::DiscardCultSpades(1))),
+            )?;
+        }
     }
     if let Some(i) = s.decision() {
         if s.state().after_main_action()

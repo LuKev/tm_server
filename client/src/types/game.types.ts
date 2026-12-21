@@ -157,6 +157,7 @@ export interface PlayerState {
   faction: FactionType
   hasPassed?: boolean
   hasStrongholdAbility?: boolean
+  priestCapacity?: number | null
   resources: Resources
   shipping: number
   digging: number
@@ -189,12 +190,18 @@ export interface PlayerOptions {
   showIncomePreview: boolean
 }
 
-export interface IncomePreview {
+interface IncomeResources {
   coins: number
   workers: number
   priests: number
   power: number
+}
+
+export interface IncomePreview extends IncomeResources {
+  /** Already included in the totals above. */
+  cult?: IncomeResources
   spades: number
+  powerTokens?: number
 }
 
 export enum SpecialActionType {
@@ -287,6 +294,11 @@ export interface TownTileState {
 
 export interface GameState {
   id: string
+  soloDebugCode?: string
+  soloHistory?: { player: string; round: number; text: string }[]
+  canUndoSolo?: boolean
+  canUndoSoloTurn?: boolean
+  canUndoTurn?: boolean
   mapId?: string
   enableFanFactions?: boolean
   enableFireIceFactions?: boolean

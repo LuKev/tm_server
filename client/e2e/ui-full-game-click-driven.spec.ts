@@ -144,7 +144,7 @@ async function submitHexModal(page: Page, buildDwelling: boolean, targetTerrain?
     const terrainSelect = page.getByTestId('hex-action-target-terrain')
     const terrainVisible = await terrainSelect.first().isVisible().catch(() => false)
     if (terrainVisible) {
-      await terrainSelect.selectOption(String(targetTerrain))
+      await page.getByTestId(`hex-action-target-terrain-${targetTerrain}`).click()
     }
   }
 
@@ -611,12 +611,12 @@ async function clickAction(page: Page, creator: WsBot, gameID: string, action: G
         const targetTerrain = hasTargetTerrain ? readInt(params, 'targetTerrain') : undefined
         await clickHex(page, hex.q, hex.r)
         await page.getByTestId('hex-action-mode').selectOption(buildDwelling ? 'transform_build' : 'transform_only')
-        if (targetTerrain !== undefined) await page.getByTestId('hex-action-target-terrain').selectOption(String(targetTerrain))
+        if (targetTerrain !== undefined) await page.getByTestId(`hex-action-target-terrain-${targetTerrain}`).click()
         if (params.secondHex) {
           await page.getByTestId('power-spade-second-target').click()
           const second = readHex(params, 'secondHex')
           await clickHex(page, second.q, second.r)
-          if (params.secondTerrain !== undefined) await page.getByTestId('power-spade-second-terrain').selectOption(String(params.secondTerrain))
+          if (params.secondTerrain !== undefined) await page.getByTestId(`power-spade-second-terrain-${String(params.secondTerrain)}`).click()
         }
         await page.getByTestId('hex-action-submit').click()
         return true

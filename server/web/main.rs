@@ -18,11 +18,15 @@ use table::Match;
 use tm_core::maps::Map;
 use tokio::sync::broadcast;
 
+mod solo;
+mod solo_log;
+
 type Result<T> = std::result::Result<T, &'static str>;
 type Shared = Arc<Mutex<Hub>>;
 type Seats = HashMap<u64, String>;
 
 struct Hub {
+    solo: Arc<solo::Games>,
     lobby: Lobby,
     custom: HashMap<u64, Value>,
     games: HashMap<u64, Box<dyn Match>>,
@@ -53,6 +57,7 @@ fn lobby_error(err: LobbyError) -> Option<String> {
 impl Hub {
     fn new() -> Self {
         Self {
+            solo: Arc::default(),
             lobby: Lobby::default(),
             custom: HashMap::new(),
             games: HashMap::new(),
@@ -359,6 +364,8 @@ async fn connect(State(hub): State<Shared>, ws: WebSocketUpgrade) -> Response {
 
 async fn serve(mut socket: WebSocket, hub: Shared) {
     let mut events = hub.lock().unwrap().events.subscribe();
+    let solo = hub.lock().unwrap().solo.clone();
+    let mut solo_seat = None;
     let maps = [
         ("archipelago", "Archipelago"),
         ("base", "Base"),
@@ -385,6 +392,12 @@ async fn serve(mut socket: WebSocket, hub: Shared) {
             msg=socket.recv()=>{
                 let text=match msg{Some(Ok(Message::Text(v)))=>v,Some(Ok(Message::Close(_)))|None|Some(Err(_))=>break,_=>continue};
                 let req=serde_json::from_str::<Value>(&text).unwrap_or(Value::Null);
+                if solo::handles(&req) {
+                    for data in solo.reply(req, &mut solo_seat).await {
+                        if socket.send(Message::Text(data.into())).await.is_err() { return; }
+                    }
+                    continue;
+                }
                 let reply=hub.lock().unwrap().reply(&mut seats,&req);
                 if req["type"]=="list_games" && socket.send(Message::Text(available.clone().into())).await.is_err(){break}
                 let Some(data)=reply else{continue};
@@ -657,7 +670,11 @@ mod tests {
                     &mut hub,
                     &mut clients[i],
                     "pass",
-                    json!({"bonusCard":card()}),
+                    if state["round"]["round"] == 6 {
+                        json!({})
+                    } else {
+                        json!({"bonusCard":card()})
+                    },
                 );
             }
         }

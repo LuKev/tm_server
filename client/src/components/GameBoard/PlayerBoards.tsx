@@ -1,4 +1,5 @@
 import React from 'react';
+import { exchanges } from '../Conversions';
 import { useGameStore } from '../../stores/gameStore';
 import { GamePhase, BuildingType, FactionType, SpecialActionType, FavorTileType, BonusCardType, type PlayerState, type TurnTimerState } from '../../types/game.types';
 import { FACTION_BOARDS, type BuildingSlot } from '../../data/factionBoards';
@@ -668,18 +669,13 @@ const PlayerBoard: React.FC<PlayerBoardProps> = ({
                             <>
                                 <div className="pb-section-title">Conversions</div>
                                 <div className="conversion-area">
-                                    <button data-testid={`player-${playerId}-conversion-priest_to_worker`} className="conversion-btn" onClick={() => { onConversion?.(playerId, 'priest_to_worker'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>{factionType === FactionType.DynionGeifr ? '1 Priest → 2 Workers + 2 Coins' : '1 Priest → 1 Worker'}</button>
-                                    <button data-testid={`player-${playerId}-conversion-worker_to_coin`} className="conversion-btn" onClick={() => { onConversion?.(playerId, 'worker_to_coin'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>1 Worker → 1 Coin</button>
-                                    <button data-testid={`player-${playerId}-conversion-power_to_priest`} className="conversion-btn" onClick={() => { onConversion?.(playerId, 'power_to_priest'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>5 PW → {factionType === FactionType.TheEnlightened && player.hasStrongholdAbility ? '2 Priests' : '1 Priest'}</button>
-                                    <button data-testid={`player-${playerId}-conversion-power_to_worker`} className="conversion-btn" onClick={() => { onConversion?.(playerId, 'power_to_worker'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>3 PW → {factionType === FactionType.TheEnlightened && player.hasStrongholdAbility ? '2 Workers' : '1 Worker'}</button>
-                                    <button data-testid={`player-${playerId}-conversion-power_to_coin`} className="conversion-btn" onClick={() => { onConversion?.(playerId, 'power_to_coin'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>1 PW → {factionType === FactionType.TheEnlightened && player.hasStrongholdAbility ? '2 Coins' : '1 Coin'}</button>
-                                    {factionType === FactionType.TheEnlightened && (
-                                        <button data-testid={`player-${playerId}-conversion-coin_to_power`} className="conversion-btn special" onClick={() => { onConversion?.(playerId, 'coin_to_power'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>1 Coin → 1 PW Token</button>
-                                    )}
-                                    <button data-testid={`player-${playerId}-burn-power-1`} className="conversion-btn" onClick={() => { onBurnPower?.(playerId, 1); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>{factionType === FactionType.ChildrenOfTheWyrm ? 'Burn 3PW → +2 Bowl III' : 'Burn 2PW → +1 Bowl III'}</button>
-                                    {factionType === FactionType.Alchemists && (
-                                        <button data-testid={`player-${playerId}-conversion-alchemists_vp_to_coin`} className="conversion-btn special" onClick={() => { onConversion?.(playerId, 'alchemists_vp_to_coin'); }} disabled={!isLocalPlayer || !conversionActionsEnabled}>1 VP → 1 Coin</button>
-                                    )}
+                                    {exchanges(player, factionType).map(({ id, pay, get }) => (
+                                        <button key={id} data-testid={`player-${playerId}-${id === 'burn' ? 'burn-power-1' : 'conversion-' + id}`}
+                                            className="conversion-btn" disabled={!conversionActionsEnabled}
+                                            onClick={() => { if (id === 'burn') onBurnPower?.(playerId, 1); else onConversion?.(playerId, id); }}>
+                                            {pay} → {get}
+                                        </button>
+                                    ))}
                                     {factionType === FactionType.Djinni && (
                                         <button data-testid={`player-${playerId}-djinni-lamp`} className="conversion-btn special" onClick={() => { onDjinniLampAction?.(playerId); }} disabled={!isLocalPlayer || !canUseTurnActions || djinniLampTokens <= 0}>Use 1 Lamp</button>
                                     )}
@@ -853,7 +849,7 @@ export const PlayerBoards: React.FC<PlayerBoardsProps> = ({
     // Determine current player based on turn order and current turn index
     // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
     const turnOrderList = gameState.turnOrder ?? [];
-    const currentPlayerId = turnOrderList[gameState.currentTurn];
+    const currentPlayerId = gameState.phase === GamePhase.End ? undefined : turnOrderList[gameState.currentTurn];
 
 
     return (

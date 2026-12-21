@@ -2,7 +2,7 @@ load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
 rust_library(
     name = "protocol",
-    srcs = ["lib.rs","actions.rs","table.rs","play.rs"],
+    srcs = ["lib.rs","actions.rs","table.rs","play.rs","history.rs"],
     edition = "2021",
     visibility = ["//visibility:public"],
     deps = [
@@ -15,13 +15,15 @@ rust_library(
 rust_binary(
     name = "server",
     visibility = ["//cmd/server:__pkg__", "//cmd/verify_faction:__pkg__", "//:__pkg__"],
-    srcs = ["main.rs"],
+    srcs = ["main.rs", "solo.rs", "solo_log.rs"],
+    data = glob(["models/*.play"]),
     edition = "2021",
     deps = [
         "//core:tm_core",
         "//sessions:sessions",
         ":protocol",
         "//replay:replay",
+        "//rust_engine:engine",
         "@web_crates//:axum",
         "@web_crates//:serde_json",
         "@web_crates//:tokio",
@@ -29,8 +31,21 @@ rust_binary(
 )
 
 rust_test(
+    name = "protocol_test",
+    crate = ":protocol",
+)
+
+rust_binary(
+    name = "replay_solo",
+    srcs = ["replay_solo.rs"],
+    edition = "2021",
+    deps = [":protocol", "//core:tm_core", "@web_crates//:serde_json"],
+)
+
+rust_test(
     name = "web_test",
     crate = ":server",
+    data = glob(["models/*.play"]),
 )
 
 rust_binary(

@@ -50,10 +50,7 @@ export default defineConfig({
       timeout: 120_000,
     },
   ],
-  projects: [
-    {
-      name: 'chromium',
-      use: { ...devices['Desktop Chrome'] },
-    },
-  ],
+  projects: process.env.TM_PLAYWRIGHT_WEBKIT === '1'
+    ? [{ name: 'webkit', use: devices['Desktop Safari'] }]
+    : [{ name: 'chromium', use: devices['Desktop Chrome'] }],
 })

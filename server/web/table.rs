@@ -9,9 +9,11 @@ use tm_core::{
     economy::{Building, DevelopmentTrack},
     game::{Game, RewardAction},
     maps::Layout,
+    position::{Move, NativePosition},
     random::Random,
-    rounds::{Schedule, ScoringTile, TurnOrder},
+    rounds::{Schedule, ScoringTile, SetupDraw, SetupProfile, TurnOrder},
     setup::{self, Faction, Setup},
+    Position,
 };
 
 pub trait Match: Send {
@@ -46,6 +48,7 @@ pub fn start(
     }
 }
 
+#[derive(Clone)]
 enum Stage<const N: usize> {
     Select,
     Auction(Auction<N>),
@@ -53,6 +56,7 @@ enum Stage<const N: usize> {
     Play(Box<Session<N>>),
 }
 
+#[derive(Clone)]
 struct Live<const N: usize> {
     id: String,
     players: Vec<String>,
@@ -68,6 +72,10 @@ struct Live<const N: usize> {
     schedule: Schedule,
     mode: Option<Mode>,
     stage: Stage<N>,
+    engine_setup: Option<NativePosition>,
+    setup_log: Vec<Value>,
+    // Display placement only. Replays and engine moves keep canonical town IDs.
+    town_locations: std::collections::BTreeMap<tm_core::board::Hex, tm_core::board::Hex>,
     clock: Option<Timers<N>>,
     timer: Option<(i64, i64)>,
     clock_seats: [usize; N],
@@ -134,6 +142,9 @@ impl<const N: usize> Live<N> {
                 Stage::Auction(Auction::new(m).expect("supported number of seats"))
             }),
             revision: 0,
+            engine_setup: None,
+            setup_log: vec![],
+            town_locations: Default::default(),
             seen: HashSet::new(),
             options: std::array::from_fn(
                 |_| json!({"confirmActions":true,"autoConvertOnPass":false,"autoLeechMode":"off","showIncomePreview":false}),
@@ -149,6 +160,15 @@ impl<const N: usize> Live<N> {
         let name = &self.players[i];
         let g = s.state();
         let mut rewards = g.reward_choices();
+        // The only legal move can be an economic discard, not a hex reward.
+        if let Some((_, count)) = crate::play::cult_spades(g) {
+            state["pendingDecision"] = json!({
+                "type":"cult_reward_spade", "playerId":name, "spadesRemaining":count,
+                "canTransform":rewards.iter().any(|r| matches!(r, CultSpade { .. }))
+            });
+            state["pendingCultRewardSpades"][name] = json!(count);
+            return;
+        }
         if g.pending_towns().is_empty() {
             // A Mermaid river town is optional and must not block play.
             let rivers: std::collections::BTreeSet<_> = rewards
@@ -171,7 +191,14 @@ impl<const N: usize> Live<N> {
         let mut d = json!({"playerId":name});
         let variants = g.variant_choices();
         let pending = variants.first().map(|v| v.kind);
-        let kind = match rewards.first() {
+        if rewards.iter().any(|r| matches!(r, Town { .. })) {
+            state["pendingTownFormations"][name]=json!(g.town_members().map(|hs|json!({"PlayerID":name,"CanBeDelayed":false,"Hexes":hs.iter().map(|h|json!({"Q":h.0,"R":h.1})).collect::<Vec<_>>()})).collect::<Vec<_>>());
+        }
+        let kind = match rewards
+            .iter()
+            .find(|r| matches!(r, Favor(_)))
+            .or(rewards.first())
+        {
             None if pending == Some("chooseCult") => {
                 if self.factions[i] == Faction::Djinni {
                     "djinni_start_cult_choice"
@@ -224,10 +251,7 @@ impl<const N: usize> Live<N> {
                 state["pendingFavorTileSelection"] = d.clone();
                 "favor_tile_selection"
             }
-            Some(Town { .. }) => {
-                state["pendingTownFormations"][name]=json!(g.town_members().map(|hs|json!({"PlayerID":name,"CanBeDelayed":false,"Hexes":hs.iter().map(|h|json!({"Q":h.0,"R":h.1})).collect::<Vec<_>>()})).collect::<Vec<_>>());
-                "town_tile_selection"
-            }
+            Some(Town { .. }) => "town_tile_selection",
             Some(TownCultTop(mask)) => {
                 let all =
                     rewards.iter().fold(
@@ -254,19 +278,12 @@ impl<const N: usize> Live<N> {
                 state["pendingHalflingsSpades"] = d.clone();
                 "halflings_spades"
             }
-            Some(CultSpade { .. }) => {
-                if let tm_core::rounds::Phase::CultSpades { remaining, .. } = g.rounds().phase() {
-                    d["spadesRemaining"] = json!(remaining[i]);
-                    state["pendingCultRewardSpades"][name] = json!(remaining[i]);
-                }
-                "cult_reward_spade"
-            }
             None if s.confirmation().is_some() && !g.after_main_action() => "turn_confirmation",
             None if g.after_main_action() => {
                 state["pendingFreeActionsPlayerId"] = json!(name);
                 "post_action_free_actions"
             }
-            None => return,
+            Some(CultSpade { .. }) | None => return,
         };
         d["type"] = json!(kind);
         state["pendingDecision"] = d;
@@ -386,30 +403,367 @@ impl<const N: usize> Live<N> {
                 }
                 self.factions.push(f);
             }
-            Stage::Setup(s) => {
+            Stage::Setup(_) => {
                 let action = match kind {
                     "setup_dwelling" => setup::Action::Dwelling(hex(&p["hex"])?),
                     "setup_bonus_card" => setup::Action::BonusCard(byte(&p["bonusCard"])?),
                     _ => return Err("expected setup action"),
                 };
-                let mut next = s.clone();
-                next.apply(seat, action)?;
-                if next.owner().is_none() {
-                    let mut game = Game::with_policy(&next, self.schedule, self.policy.clone())?;
-                    game.enable_promo_towns(true);
-                    game.set_fire_ice_scoring(self.final_tile)?;
-                    self.stage = Stage::Play(Box::new(Session::new(game, [true; N], None, now())));
-                } else {
-                    *s = next;
-                }
+                self.place(seat, action)?;
             }
             Stage::Play(s) => {
                 // A user action and its automatic responses share one revision.
                 let mut next = s.clone();
                 crate::play::execute(&mut next, &self.options, &self.factions, seat, kind, p)?;
+                if kind == "select_town_tile" {
+                    let chosen = hex(&p["anchorHex"])?;
+                    let anchor = s.state().town_anchor(seat, chosen);
+                    self.town_locations.insert(anchor, chosen);
+                }
+                self.town_locations
+                    .retain(|h, _| next.state().town_tiles().contains_key(h));
                 *s = next;
             }
         }
+        Ok(())
+    }
+
+    fn place(&mut self, seat: usize, action: setup::Action) -> Result<()> {
+        let Stage::Setup(s) = &self.stage else {
+            return Err("not in setup");
+        };
+        let mut next = s.clone();
+        next.apply(seat, action)?;
+        let stage = if next.owner().is_none() {
+            let mut game = Game::with_policy(&next, self.schedule, self.policy.clone())?;
+            game.enable_promo_towns(true);
+            game.set_fire_ice_scoring(self.final_tile)?;
+            Stage::Play(Box::new(Session::new(game, [true; N], None, now())))
+        } else {
+            Stage::Setup(next)
+        };
+        if let Some(position) = &mut self.engine_setup {
+            position
+                .apply(&Move::Setup(action))
+                .map_err(|_| "engine setup mismatch")?;
+            self.setup_log
+                .push(json!({"player":self.players[seat], "round":0,
+                "text":crate::history::setup(action,&self.layout)}));
+        }
+        self.stage = stage;
+        Ok(())
+    }
+}
+
+pub struct Solo {
+    live: Live<2>,
+    bot: usize,
+    previous: Option<Live<2>>,
+    legacy_undo: bool,
+    sealed: Option<[u8; 2]>,
+}
+
+impl Solo {
+    pub fn new(id: String, human: &str, name: &str, seed: u64, options: &Value) -> Result<Self> {
+        use sessions::lobby::{Board, Options};
+        if human.is_empty() || human == name || human.len() > 100 {
+            return Err("Choose a different player name.");
+        }
+        let first = options.get("first").unwrap_or(&Value::Null);
+        let players = match first.as_str() {
+            Some("human" | "random") => vec![human.into(), name.into()],
+            Some("bot") => vec![name.into(), human.into()],
+            None if first.is_null() => vec![human.into(), name.into()],
+            _ => return Err("Invalid first player."),
+        };
+        let table = Table {
+            id: 0,
+            created_ms: now(),
+            host: human.into(),
+            started: true,
+            players,
+            options: Options {
+                name: "Solo".into(),
+                max_players: 2,
+                board: Board::BuiltIn(tm_core::maps::Map::Base),
+                fan_factions: false,
+                fire_ice_factions: false,
+                fire_ice_scoring: "off".into(),
+            },
+        };
+        let mut rng = Random(seed);
+        let mut live = Live::new(
+            &table,
+            first.is_null() || first == "random",
+            rng.next_u64(),
+            None,
+            None,
+        );
+        let bot = usize::from(live.players[0] == human);
+        if options["legacyCultSpades"] == true {
+            for seat in &mut live.options {
+                seat["legacyCultSpades"] = json!(true);
+            }
+        }
+        if options["legacyLeech"] == true {
+            live.options[1 - bot]["legacyLeech"] = json!(true);
+        } else {
+            live.options[1 - bot]["autoLeechMode"] = json!("accept_1");
+        }
+        let pick = |key: &str| -> Result<Option<Faction>> {
+            let v = &options[key];
+            if v.is_null() || v == "" {
+                return Ok(None);
+            }
+            let f = faction(v)?;
+            if !Faction::ALL.contains(&f) {
+                return Err("Solo games require base factions.");
+            }
+            Ok(Some(f))
+        };
+        let mut choices = [pick("humanFaction")?, pick("botFaction")?];
+        if bot == 0 {
+            choices.swap(0, 1);
+        }
+        let mut random_other = |other: Option<Faction>| {
+            let legal: Vec<_> = Faction::ALL
+                .into_iter()
+                .filter(|f| other.is_none_or(|o| o.home() != f.home()))
+                .collect();
+            legal[rng.index(legal.len())]
+        };
+        let a = choices[0].unwrap_or_else(|| random_other(choices[1]));
+        let b = choices[1].unwrap_or_else(|| random_other(Some(a)));
+        if a.home() == b.home() {
+            return Err("Choose factions with different home terrains.");
+        }
+        let factions = [a, b];
+        let draw = SetupDraw::sample_for(rng.next_u64(), SetupProfile::Competitive);
+        live.id = id;
+        live.factions = factions.to_vec();
+        live.cards = draw.cards.to_vec();
+        live.schedule = draw.scoring;
+        live.stage = Stage::Setup(Setup::multiplayer(factions, [20; 2], &draw.cards)?);
+        live.engine_setup = Some(NativePosition::new(factions, draw)?);
+        Ok(Self {
+            live,
+            bot,
+            previous: None,
+            legacy_undo: options["legacyUndo"] == true,
+            sealed: None,
+        })
+    }
+
+    pub fn initial_position(&self) -> &NativePosition {
+        self.live.engine_setup.as_ref().expect("solo setup")
+    }
+
+    pub fn open_auction(&mut self, bids: [u8; 2]) -> Result<()> {
+        if self.live.revision != 0 || self.sealed.is_some() {
+            return Err("auction already started");
+        }
+        let mut auction = Auction::new(Mode::Fast)?;
+        for (i, &f) in self.live.factions.iter().enumerate() {
+            auction.nominate(i, f)?;
+        }
+        auction.submit(self.bot, bids)?;
+        self.live.mode = Some(Mode::Fast);
+        self.live.stage = Stage::Auction(auction);
+        self.sealed = Some(bids);
+        Ok(())
+    }
+
+    pub fn human(&self) -> &str {
+        &self.live.players[1 - self.bot]
+    }
+
+    pub fn bot(&self) -> &str {
+        &self.live.players[self.bot]
+    }
+
+    // Keep random choices random during replay: they consume setup RNG draws.
+    pub fn replay_setup(&self, options: &Value) -> Value {
+        let mut setup =
+            json!({"first":options["first"],"legacyLeech":options["legacyLeech"]==true});
+        for (key, seat) in [("humanFaction", 1 - self.bot), ("botFaction", self.bot)] {
+            if options[key].is_string() && options[key] != "" {
+                setup[key] = json!(format!("{:?}", self.live.factions[seat]));
+            }
+        }
+        setup
+    }
+
+    // The decision owner can change for leech without ending a turn.
+    // Conversely the same player may act twice when the opponent passed.
+    fn in_saved_turn(&self) -> bool {
+        use sessions::play::Event;
+        use tm_core::game::{Action::Economic, Decision, EconomicAction::*};
+        let (Some(Stage::Play(start)), Stage::Play(now)) =
+            (self.previous.as_ref().map(|p| &p.stage), &self.live.stage)
+        else {
+            return false;
+        };
+        if !matches!(start.state().decision(), Decision::Main(i) if i != self.bot) {
+            return false;
+        }
+        if now.confirmation() == Some(1 - self.bot) {
+            return true;
+        }
+        !now.live_events()[start.live_events().len()..]
+            .iter()
+            .any(|e| {
+                matches!(
+                    e,
+                    Event::Action {
+                        action: Economic(FinishTurn | Pass(_)),
+                        ..
+                    }
+                )
+            })
+    }
+
+    pub fn snapshot(&self) -> Value {
+        let mut state = self.live.snapshot();
+        state["started"] = json!(true);
+        state["canUndoSolo"] = json!(self.previous.is_some() && state["finished"] != true);
+        state["canUndoSoloTurn"] = json!(self.in_saved_turn() && state["finished"] != true);
+        let mut rows = self.live.setup_log.clone();
+        if let Stage::Play(s) = &self.live.stage {
+            crate::history::append(&mut rows, s, &self.live.players, &self.live.layout);
+        }
+        state["soloHistory"] = Value::Array(rows);
+        state
+    }
+
+    pub fn apply(&mut self, request: &Value) -> Result<(u64, bool)> {
+        let human = self.human().to_owned();
+        let kind = request["type"].as_str().unwrap_or_default();
+        // Older clients send undo_turn. A bot reply may have committed the
+        // multiplayer checkpoint, but solo can still take back the whole move.
+        let takeback = kind == "undo_turn"
+            && self.previous.is_some()
+            && self.live.options[1 - self.bot]["legacyLeech"] != true
+            && ((!self.legacy_undo && self.in_saved_turn())
+                || matches!(&self.live.stage, Stage::Play(s) if s.confirmation() == Some(1 - self.bot)));
+        if kind == "solo_undo" || takeback {
+            let id = request["actionId"].as_str().unwrap_or_default();
+            if !id.is_empty() && self.live.seen.contains(id) {
+                return Ok((self.live.revision, true));
+            }
+            if request["expectedRevision"]
+                .as_u64()
+                .is_some_and(|rev| rev != self.live.revision)
+            {
+                return Err("revision mismatch");
+            }
+            if matches!(&self.live.stage,Stage::Play(s) if s.state().scores().is_some()) {
+                return Err("game finished");
+            }
+            let mut prev = self.previous.take().ok_or("nothing to undo")?;
+            prev.revision = self.live.revision + 1;
+            prev.seen = std::mem::take(&mut self.live.seen);
+            if !id.is_empty() {
+                prev.seen.insert(id.into());
+            }
+            prev.options = self.live.options.clone();
+            self.live = prev;
+            return Ok((self.live.revision, false));
+        }
+        let save = (self.legacy_undo || !self.in_saved_turn())
+            && !matches!(
+                kind,
+                "set_player_options"
+                    | "confirm_turn"
+                    | "finish_turn"
+                    | "undo_turn"
+                    | "fast_auction_submit_bids"
+            );
+        let before = save.then(|| self.live.clone());
+        let result = self.live.apply(&human, request)?;
+        if result.1 {
+            return Ok(result);
+        }
+        if let Some(bids) = self.sealed.take() {
+            if let Stage::Setup(setup) = &self.live.stage {
+                self.bot = usize::from(self.live.players[0] == human);
+                let points = setup.starting_points();
+                let draw = SetupDraw {
+                    profile: SetupProfile::Competitive,
+                    scoring: self.live.schedule,
+                    cards: self
+                        .live
+                        .cards
+                        .as_slice()
+                        .try_into()
+                        .expect("five solo cards"),
+                };
+                self.live.engine_setup = Some(NativePosition::with_starting_points(
+                    [self.live.factions[0], self.live.factions[1]],
+                    draw,
+                    points,
+                )?);
+                for (i, vp) in points.into_iter().enumerate() {
+                    self.live.setup_log.push(json!({"player":self.live.players[i],"round":0,
+                        "text":format!("Won {:?} at {vp} VP (your bid {}, bot bid {})",
+                            self.live.factions[i], request["params"]["bids"][format!("{:?}",self.live.factions[i])], bids[i])}));
+                }
+            } else {
+                self.sealed = Some(bids);
+            }
+        }
+        if save || kind == "undo_turn" {
+            self.previous = before;
+        }
+        Ok(result)
+    }
+
+    // Always derive the actor's position from the current session, including
+    // automatic actions, interrupts and any truncation due to human undo.
+    pub fn position(&self) -> Result<Option<NativePosition>> {
+        if self.live.owner() != Some(self.bot) {
+            return Ok(None);
+        }
+        let mut pos = self
+            .live
+            .engine_setup
+            .clone()
+            .ok_or("missing engine setup")?;
+        if let Stage::Play(s) = &self.live.stage {
+            for &event in s.live_events() {
+                let sessions::play::Event::Action { seat, action } = event else {
+                    return Err("unsupported replay conversion");
+                };
+                if pos.decision_owner().index() != seat {
+                    return Err("engine history mismatch");
+                }
+                pos.apply(&Move::Play(action))
+                    .map_err(|_| "engine replay mismatch")?;
+            }
+        }
+        if pos.decision_owner().index() != self.bot {
+            return Err("engine turn mismatch");
+        }
+        Ok(Some(pos))
+    }
+
+    pub fn respond(&mut self, action: Move) -> Result<()> {
+        if self.live.owner() != Some(self.bot) {
+            return Err("not engine turn");
+        }
+        match action {
+            Move::Setup(a) => self.live.place(self.bot, a)?,
+            Move::Play(a) => {
+                let Stage::Play(s) = &mut self.live.stage else {
+                    return Err("not playing");
+                };
+                let mut next = s.clone();
+                next.set_confirmation(self.bot, false);
+                crate::play::run(&mut next, self.bot, sessions::play::Command::Play(a))?;
+                crate::play::automatic(&mut next, &self.live.options, &self.live.factions)?;
+                *s = next;
+            }
+        }
+        self.live.revision += 1;
         Ok(())
     }
 }
@@ -568,6 +922,8 @@ impl<const N: usize> Match for Live<N> {
                     |g| g.wallet(i).points
                 ));
                 player["hasPassed"] = json!(game.is_some_and(|g| g.rounds().passed().contains(&i)));
+                player["hasStrongholdAbility"] = json!(game.is_some_and(|g| g.owns_stronghold(i)));
+                player["priestCapacity"] = json!(game.map(|g| g.priest_capacity(i)));
                 player["shipping"] = json!(
                     game.map_or(initial.shipping, |g| g.level(i, DevelopmentTrack::Shipping))
                 );
@@ -621,6 +977,11 @@ impl<const N: usize> Match for Live<N> {
             players[name] = player;
         }
         let mut hexes = json!({});
+        let displayed_towns: std::collections::BTreeMap<_, _> = game
+            .into_iter()
+            .flat_map(|g| g.town_tiles())
+            .map(|(h, tile)| (*self.town_locations.get(h).unwrap_or(h), tile))
+            .collect();
         for (&h, &terrain) in game.map_or_else(
             || setup.map_or(self.layout.terrain(), |s| s.terrain()),
             |g| g.terrain(),
@@ -644,7 +1005,7 @@ impl<const N: usize> Match for Live<N> {
             if let Some((i, b)) = structure {
                 entry["building"] = json!({"ownerPlayerId":self.players[i],"type":b as u8,"faction":self.factions[i] as u8});
             }
-            if let Some(&(seat, tile)) = game.and_then(|g| g.town_tiles().get(&h)) {
+            if let Some(&&(seat, tile)) = displayed_towns.get(&h) {
                 entry["hasTownTile"] = json!(true);
                 entry["townTileType"] = json!(tile as u8);
                 entry["townTileOwnerPlayerId"] = json!(self.players[seat]);
@@ -723,11 +1084,11 @@ impl<const N: usize> Match for Live<N> {
         let mut town = [2u8, 2, 2, 2, 2, 2, 1, 1];
         let mut owned = json!({});
         if let Some(g) = game {
+            favor = std::array::from_fn(|i| g.favor_stock(i));
             for (seat, name) in self.players.iter().enumerate() {
                 let mut tiles = vec![];
                 for (idx, has) in g.favors(seat).iter().enumerate() {
                     if *has {
-                        favor[idx] = favor[idx].saturating_sub(1);
                         tiles.push(idx);
                     }
                 }
@@ -762,10 +1123,19 @@ impl<const N: usize> Match for Live<N> {
                     state["scoringTiles"]["priestsSent"][name] = json!(sent);
                 }
                 if let Some(c) = g.rounds().extra_card(i) {
-                    state["bonusCards"]["playerExtraCards"][name] = json!(c.id());
+                    state["bonusCards"]["playerExtraCards"][name] = json!([c.id()]);
                 }
-                let income = g.income_preview(i);
-                state["nextRoundIncome"][name] = json!({"coins":income.coins,"power":income.power,"priests":income.priests,"workers":income.workers,"spades":0});
+                if let Some((income, cult)) = g.next_round_income(i) {
+                    state["nextRoundIncome"][name] = json!({
+                        "coins": income.coins, "power": income.power,
+                        "priests": income.priests, "workers": income.workers,
+                        "spades": cult.spades, "powerTokens": cult.power_tokens,
+                        "cult": {
+                            "coins": cult.income.coins, "power": cult.income.power,
+                            "priests": cult.income.priests, "workers": cult.income.workers
+                        }
+                    });
+                }
                 for (track, [two, three]) in g.cult_priest_counts(i).into_iter().enumerate() {
                     let key = track.to_string();
                     if pos[&key] == 10 {
@@ -801,6 +1171,7 @@ impl<const N: usize> Match for Live<N> {
         state["bonusCards"]["playerHasCard"] = has;
         if let Stage::Play(s) = &self.stage {
             self.pending(&mut state, s);
+            state["canUndoTurn"] = json!(s.can_undo());
             state["pendingTurnConfirmationPlayerId"] = json!(s
                 .confirmation()
                 .map(|i| self.players[i].as_str())
@@ -868,6 +1239,502 @@ impl<const N: usize> Match for Live<N> {
             }
         }
         state
+    }
+}
+
+#[test]
+fn solo_auction_swaps_seats_and_preserves_prices_in_search() {
+    use tm_core::{position::Stage as Native, Player};
+    let mut solo = Solo::new(
+        "solo-test".into(),
+        "A",
+        "B",
+        19,
+        &json!({"first":"human","humanFaction":"Witches","botFaction":"Darklings"}),
+    )
+    .unwrap();
+    let unpriced = solo.initial_position().key();
+    solo.open_auction([25, 0]).unwrap();
+    assert!(solo.position().unwrap().is_none());
+    assert_eq!(solo.snapshot()["auctionState"]["currentBids"]["Witches"], 0);
+    let bid = json!({"type":"fast_auction_submit_bids","actionId":"first","params":{"bids":{"Darklings":4,"Witches":1}}});
+    assert_eq!(solo.apply(&bid).unwrap(), (1, false));
+    assert_eq!(solo.apply(&bid).unwrap(), (1, true));
+    assert_eq!((solo.human(), solo.bot()), ("A", "B"));
+    assert_eq!(solo.snapshot()["turnOrder"], json!(["B", "A"]));
+    assert!(solo.apply(&json!({"type":"solo_undo"})).is_err());
+    assert_ne!(solo.initial_position().key(), unpriced);
+    while let Stage::Setup(setup) = &solo.live.stage {
+        let action = setup.legal_actions()[0];
+        solo.live.place(setup.owner().unwrap(), action).unwrap();
+    }
+    let pos = solo.position().unwrap().unwrap();
+    let Native::Play(g) = pos.stage() else {
+        panic!()
+    };
+    assert_eq!(
+        [
+            g.wallet(Player::First).points,
+            g.wallet(Player::Second).points
+        ],
+        [15, 36]
+    );
+    let state = solo.snapshot();
+    assert_eq!(state["players"]["A"]["victoryPoints"], 36);
+    assert_eq!(state["players"]["B"]["victoryPoints"], 15);
+    assert_eq!(
+        state["players"]["A"]["options"]["autoLeechMode"],
+        "accept_1"
+    );
+}
+
+#[test]
+fn undo_after_the_bot_accepts_leech_does_not_strand_the_turn() {
+    use tm_core::{
+        board::Hex,
+        cult::Track,
+        game::{Action::*, EconomicAction::*},
+        leech::Response,
+        setup::Action::*,
+    };
+    let mut solo = Solo::new(
+        "solo-test".into(),
+        "A",
+        "B",
+        2266175289973744916,
+        &json!({"first":"random","humanFaction":"Swarmlings","botFaction":"Halflings"}),
+    )
+    .unwrap();
+    for (seat, action) in [
+        (0, Dwelling(Hex(9, 5))),
+        (1, Dwelling(Hex(8, 6))),
+        (1, Dwelling(Hex(0, 3))),
+        (0, Dwelling(Hex(7, 5))),
+        (1, BonusCard(4)),
+        (0, BonusCard(0)),
+    ] {
+        solo.live.place(seat, action).unwrap();
+    }
+    for action in [
+        Economic(Burn(2)),
+        Economic(Burn(2)),
+        Priest {
+            track: Track::Earth,
+            spaces: 3,
+        },
+        Economic(FinishTurn),
+    ] {
+        solo.respond(Move::Play(action)).unwrap();
+    }
+    let before = solo.snapshot();
+    let build = json!({"type":"transform_build","params":{"buildDwelling":true,"hex":{"q":7,"r":6},"targetTerrain":2}});
+    let convert =
+        json!({"type":"conversion","params":{"conversionType":"worker_to_coin","amount":1}});
+    let undo_one = json!({"type":"solo_undo"});
+    solo.apply(&convert).unwrap();
+    solo.apply(&convert).unwrap();
+    solo.apply(&undo_one).unwrap();
+    assert_eq!(solo.snapshot()["players"], before["players"]);
+    assert_eq!(solo.snapshot()["soloHistory"], before["soloHistory"]);
+    assert_eq!(solo.snapshot()["canUndoSolo"], false);
+    for undo in ["undo_turn", "solo_undo"] {
+        solo.apply(&convert).unwrap();
+        solo.apply(&build).unwrap();
+        solo.respond(Move::Play(Reward(RewardAction::Leech(
+            Response::AcceptMaximum,
+        ))))
+        .unwrap();
+        assert_eq!(solo.snapshot()["pendingTurnConfirmationPlayerId"], "A");
+        assert_eq!(solo.snapshot()["canUndoTurn"], false);
+        solo.apply(&convert).unwrap();
+        solo.apply(&json!({"type":undo})).unwrap();
+        let restored = solo.snapshot();
+        for field in [
+            "map",
+            "players",
+            "soloHistory",
+            "pendingDecision",
+            "pendingTurnConfirmationPlayerId",
+        ] {
+            assert_eq!(restored[field], before[field], "{field}");
+        }
+    }
+    solo.apply(&build).unwrap();
+    solo.respond(Move::Play(Reward(RewardAction::Leech(
+        Response::AcceptMaximum,
+    ))))
+    .unwrap();
+    // A human opponent's accepted leech cannot be taken back. Undo may
+    // only reverse later conversions, and Confirm must still end the turn.
+    let mut shared = solo.live.clone();
+    let accepted = shared.snapshot();
+    let undo = json!({"type":"undo_turn"});
+    assert_eq!(shared.apply("A", &undo), Err("nothing to undo"));
+    shared
+        .apply(
+            "A",
+            &json!({"type":"conversion","params":{"conversionType":"worker_to_coin","amount":1}}),
+        )
+        .unwrap();
+    assert_eq!(shared.snapshot()["canUndoTurn"], true);
+    shared.apply("A", &undo).unwrap();
+    assert_eq!(shared.snapshot()["players"], accepted["players"]);
+    assert_eq!(shared.snapshot()["canUndoTurn"], false);
+    shared.apply("A", &json!({"type":"confirm_turn"})).unwrap();
+    assert_eq!(shared.owner(), Some(0));
+    solo.apply(&json!({"type":"confirm_turn"})).unwrap();
+    assert!(solo.position().unwrap().is_some());
+    assert_eq!(solo.snapshot()["canUndoSoloTurn"], false);
+    let card = solo.snapshot()["bonusCards"]["available"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    solo.respond(Move::Play(Economic(Pass(Some(card)))))
+        .unwrap();
+    let next_turn = solo.snapshot();
+    solo.apply(&convert).unwrap();
+    assert_eq!(solo.snapshot()["canUndoSoloTurn"], true);
+    solo.apply(&undo_one).unwrap();
+    assert_eq!(solo.snapshot()["players"], next_turn["players"]);
+    assert_eq!(solo.snapshot()["soloHistory"], next_turn["soloHistory"]);
+    assert_eq!(solo.snapshot()["map"], next_turn["map"]);
+}
+
+#[test]
+fn solo_undo_removes_the_reply_and_restores_the_position_once() {
+    let mut solo = Solo::new(
+        "solo-test".into(),
+        "A",
+        "B",
+        42,
+        &json!({"first":"human","humanFaction":"Darklings","botFaction":"Giants"}),
+    )
+    .unwrap();
+    let start = solo.initial_position().key();
+    let play = json!({"type":"setup_dwelling","actionId":"place","params":{"hex":{"q":7,"r":0}}});
+    solo.apply(&play).unwrap();
+    for _ in 0..2 {
+        let mv = solo.position().unwrap().unwrap().legal_actions()[0];
+        solo.respond(mv).unwrap();
+    }
+    assert_eq!(solo.snapshot()["soloHistory"].as_array().unwrap().len(), 3);
+    assert!(solo
+        .apply(&json!({"type":"solo_undo","expectedRevision":2}))
+        .is_err());
+    let undo = json!({"type":"solo_undo","actionId":"undo","expectedRevision":3});
+    assert_eq!(solo.apply(&undo).unwrap(), (4, false));
+    assert_eq!(solo.apply(&undo).unwrap(), (4, true));
+    assert_eq!(solo.apply(&play).unwrap(), (4, true));
+    assert_eq!(solo.initial_position().key(), start);
+    assert_eq!(solo.snapshot()["soloHistory"], json!([]));
+}
+
+#[test]
+fn solo_free_leech_defaults_to_accept_but_respects_opt_out() {
+    use tm_core::{
+        board::Hex,
+        game::{Action, ConstructionAction},
+        setup::Action::*,
+    };
+    for (manual, cultists, two, zero_vp, prompt) in [
+        (true, false, false, false, Some(1)),
+        (false, false, false, false, None),
+        (false, true, false, false, Some(1)),
+        (false, false, true, false, Some(2)),
+        (false, false, true, true, None),
+    ] {
+        let (bot, at, other) = if cultists {
+            ("Cultists", Hex(6, 0), Hex(0, 0))
+        } else {
+            ("Giants", Hex(8, 0), Hex(5, 0))
+        };
+        let mut solo = Solo::new(
+            "solo-test".into(),
+            "A",
+            "B",
+            42,
+            &json!({"first":"bot","humanFaction":"Darklings","botFaction":bot}),
+        )
+        .unwrap();
+        if zero_vp {
+            solo.open_auction([2, 0]).unwrap();
+            solo.apply(&json!({"type":"fast_auction_submit_bids","params":{"bids":{"Giants":0,"Darklings":40}}})).unwrap();
+        }
+        if manual {
+            solo.apply(&json!({"type":"set_player_options","params":{"autoLeechMode":"off"}}))
+                .unwrap();
+        }
+        let cards = solo.live.cards.clone();
+        for (seat, action) in [
+            (0, Dwelling(at)),
+            (1, Dwelling(Hex(7, 0))),
+            (1, Dwelling(if two { Hex(8, 1) } else { Hex(12, 0) })),
+            (0, Dwelling(other)),
+            (1, BonusCard(cards[0])),
+            (0, BonusCard(cards[1])),
+        ] {
+            solo.live.place(seat, action).unwrap();
+        }
+        solo.respond(Move::Play(Action::Construction(
+            ConstructionAction::Upgrade {
+                at,
+                building: Building::TradingHouse,
+            },
+        )))
+        .unwrap();
+        let state = solo.snapshot();
+        assert_eq!(
+            state["pendingDecision"]["type"] == "leech_offer",
+            prompt.is_some()
+        );
+        if let Some(n) = prompt {
+            assert_eq!(state["pendingLeechOffers"]["A"][0]["Amount"], n);
+        } else {
+            assert!(solo.position().unwrap().is_some());
+            assert_eq!(
+                state["soloHistory"].as_array().unwrap().last().unwrap()["text"],
+                "Accepted 1 power (0 VP cost)"
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+fn cult_spade_table(schedule: [ScoringTile; 6], priest_seat: usize) -> Live<2> {
+    use tm_core::{board::Hex, setup::Action::*};
+    let mut live = Solo::new(
+        "test".into(),
+        "A",
+        "B",
+        42,
+        &json!({"first":"human","humanFaction":"Darklings","botFaction":"Giants"}),
+    )
+    .unwrap()
+    .live;
+    live.engine_setup = None;
+    live.schedule = Schedule::new(schedule).unwrap();
+    live.stage = Stage::Setup(
+        Setup::multiplayer(
+            [Faction::Darklings, Faction::Giants],
+            [20; 2],
+            &[0, 1, 2, 3, 4],
+        )
+        .unwrap(),
+    );
+    live.options = [Value::Null, Value::Null];
+    for (i, action) in [
+        (0, Dwelling(Hex(9, 4))),
+        (1, Dwelling(Hex(5, 0))),
+        (1, Dwelling(Hex(8, 0))),
+        (0, Dwelling(Hex(12, 0))),
+        (1, BonusCard(u8::from(priest_seat != 1))),
+        (0, BonusCard(u8::from(priest_seat != 0))),
+    ] {
+        live.place(i, action).unwrap();
+    }
+    live
+}
+
+#[test]
+fn giants_auto_forfeit_a_single_cult_spade_before_last_pass_confirmation() {
+    use tm_core::rounds::ScoringTile::*;
+    let mut live = cult_spade_table(
+        [
+            TradingHouseAir,
+            StrongholdAir,
+            DwellingFire,
+            Spades,
+            TradingHouseWater,
+            Town,
+        ],
+        1,
+    );
+    live.apply("A", &json!({"type":"pass","params":{"bonusCard":2}}))
+        .unwrap();
+    live.apply(
+        "B",
+        &json!({"type":"send_priest","params":{"track":3,"spaces":3}}),
+    )
+    .unwrap();
+    live.apply("B", &json!({"type":"finish_turn"})).unwrap();
+    live.options[1] = json!({"confirmActions":true});
+    let before = live.snapshot();
+    assert_eq!(before["nextRoundIncome"]["B"]["spades"], 1);
+    let mut legacy = live.clone();
+    legacy.options[1]["legacyCultSpades"] = json!(true);
+    legacy
+        .apply("B", &json!({"type":"pass","params":{"bonusCard":3}}))
+        .unwrap();
+    assert_eq!(legacy.snapshot()["pendingCultRewardSpades"]["B"], 1);
+    legacy
+        .apply(
+            "B",
+            &json!({"type":"discard_pending_spade","params":{"count":1}}),
+        )
+        .unwrap();
+    live.apply("B", &json!({"type":"pass","params":{"bonusCard":3}}))
+        .unwrap();
+    let after = live.snapshot();
+    assert_eq!(after["pendingDecision"]["type"], "turn_confirmation");
+    assert_eq!(after["revision"], before["revision"].as_u64().unwrap() + 1);
+    assert_eq!(after["map"], before["map"]);
+    assert_eq!(
+        after["players"]["B"]["resources"],
+        legacy.snapshot()["players"]["B"]["resources"]
+    );
+    assert!(after["pendingCultRewardSpades"]["B"].is_null());
+    let Stage::Play(s) = &live.stage else {
+        panic!()
+    };
+    assert!(matches!(
+        s.live_events().last(),
+        Some(sessions::play::Event::Action {
+            seat: 1,
+            action: tm_core::game::Action::Economic(
+                tm_core::game::EconomicAction::DiscardCultSpades(1)
+            )
+        })
+    ));
+    live.apply("B", &json!({"type":"undo_turn"})).unwrap();
+    assert_eq!(live.snapshot()["players"], before["players"]);
+    live.apply("B", &json!({"type":"pass","params":{"bonusCard":3}}))
+        .unwrap();
+    live.apply("B", &json!({"type":"confirm_turn"})).unwrap();
+    assert_eq!(live.snapshot()["round"]["round"], 2);
+    assert_eq!(live.owner(), Some(0));
+}
+
+#[test]
+fn giants_keep_two_cult_spades_to_transform() {
+    use tm_core::rounds::ScoringTile::*;
+    let mut live = cult_spade_table(
+        [
+            Town,
+            StrongholdAir,
+            DwellingFire,
+            Spades,
+            TradingHouseAir,
+            TradingHouseWater,
+        ],
+        1,
+    );
+    for round in 1..=5 {
+        let dig = round % 2 == 1;
+        live.apply(
+            "A",
+            &json!({"type":"pass","params":{"bonusCard":if dig {2} else {1}}}),
+        )
+        .unwrap();
+        if dig {
+            live.apply("B", &json!({"type":"send_priest","params":{"track":3,"spaces":if round == 1 {3} else {2}}})).unwrap();
+            live.apply("B", &json!({"type":"finish_turn"})).unwrap();
+        }
+        live.apply(
+            "B",
+            &json!({"type":"pass","params":{"bonusCard":if dig {3} else {0}}}),
+        )
+        .unwrap();
+    }
+    let state = live.snapshot();
+    assert_eq!(state["pendingCultRewardSpades"]["B"], 2);
+    assert_eq!(state["pendingDecision"]["canTransform"], true);
+    let Stage::Play(s) = &live.stage else {
+        panic!()
+    };
+    let RewardAction::CultSpade { at, terrain } = s.state().reward_choices()[0] else {
+        panic!()
+    };
+    live.apply("B", &json!({"type":"use_cult_spade","params":{"hex":{"q":at.0,"r":at.1},"targetTerrain":terrain}})).unwrap();
+    assert_eq!(
+        live.snapshot()["map"]["hexes"][format!("{},{}", at.0, at.1)]["terrain"],
+        terrain
+    );
+    assert_eq!(live.owner(), Some(0));
+}
+
+#[test]
+fn cult_spades_commit_both_steps_or_neither() {
+    use tm_core::rounds::ScoringTile::*;
+    for two in [false, true] {
+        let mut schedule = [
+            Town,
+            StrongholdAir,
+            DwellingFire,
+            Spades,
+            TradingHouseWater,
+            TradingHouseAir,
+        ];
+        if two {
+            schedule.swap(0, 2);
+        }
+        let mut live = cult_spade_table(schedule, 0);
+        let priest =
+            |spaces: u8| json!({"type":"send_priest","params":{"track":2,"spaces":spaces}});
+        let pass = |card: u8| json!({"type":"pass","params":{"bonusCard":card}});
+        let finish = json!({"type":"finish_turn"});
+        let initial = live.snapshot();
+        assert_eq!(initial["nextRoundIncome"]["A"]["priests"], 0);
+        assert_eq!(initial["nextRoundIncome"]["B"]["power"], 0);
+        for (player, action) in [
+            ("A", priest(3)),
+            ("A", finish.clone()),
+            ("B", pass(2)),
+            ("A", priest(2)),
+            ("A", finish.clone()),
+        ] {
+            live.apply(player, &action).unwrap();
+        }
+        let forecast = live.snapshot();
+        assert_eq!(forecast["nextRoundIncome"]["B"]["coins"], 2);
+        assert_eq!(forecast["nextRoundIncome"]["A"]["spades"], u8::from(!two));
+        live.apply("A", &pass(3)).unwrap();
+        if two {
+            for (player, action) in [
+                ("B", pass(1)),
+                ("A", pass(0)),
+                ("B", pass(2)),
+                ("A", priest(2)),
+                ("A", finish),
+                ("A", pass(3)),
+            ] {
+                live.apply(player, &action).unwrap();
+            }
+        }
+        let before = live.snapshot();
+        assert_eq!(before["pendingDecision"]["canTransform"], true);
+        assert_eq!(
+            before["nextRoundIncome"]["A"]["spades"],
+            if two { 2 } else { 1 }
+        );
+        assert_eq!(before["nextRoundIncome"]["A"]["power"], 3);
+        assert_eq!(before["nextRoundIncome"]["A"]["cult"]["coins"], 0);
+        assert_eq!(
+            before["pendingCultRewardSpades"]["A"],
+            if two { 2 } else { 1 }
+        );
+        let action = json!({"type":"use_cult_spade","actionId":"both",
+            "params":{"hex":{"q":8,"r":4},"targetTerrain":1,"spades":2}});
+        if two {
+            live.apply("A", &action).unwrap();
+            assert!(live.apply("A", &action).unwrap().1);
+            let after = live.snapshot();
+            assert_eq!(after["map"]["hexes"]["8,4"]["terrain"], 1);
+            assert_eq!(after["round"]["round"], 4);
+            let earth = &after["players"]["A"]["cults"]["2"];
+            let income = &after["nextRoundIncome"]["A"];
+            assert_eq!(income["cult"]["coins"], *earth);
+            assert_eq!(income["coins"], *earth);
+            assert_eq!(income["spades"], 0);
+            assert_eq!(income["power"], 0);
+            assert_eq!(after["revision"], before["revision"].as_u64().unwrap() + 1);
+        } else {
+            assert!(live.apply("A", &action).is_err());
+            assert_eq!(live.snapshot(), before);
+        }
     }
 }
 

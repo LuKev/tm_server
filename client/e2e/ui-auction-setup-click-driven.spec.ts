@@ -554,6 +554,240 @@ async function runAuctionToActionPhase(
   }
 }
 
+test('solo engine starts, responds to a dwelling and resumes after reload', async ({ page }) => {
+  await playSolo(page, false)
+})
+
+test.describe('solo on iPad', () => {
+  test.use({ viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+  test('sealed bids, bot activity, rotation and takeback across reload', async ({ page }) => {
+    await page.goto('/')
+    await page.getByTestId('lobby-player-name').fill('Tablet')
+    const section = page.getByRole('region', { name: 'Play against the engine' })
+    await section.getByLabel('Faction assignment').selectOption('fast')
+    await section.getByLabel('First faction').selectOption('Darklings')
+    await section.getByLabel('Second faction').selectOption('Witches')
+    await section.getByRole('button', { name: /Strong player/ }).tap()
+    const submit = page.getByTestId('fast-auction-submit')
+    await expect(submit).toBeVisible({ timeout: 20000 })
+    await expectPhoneWidth(page)
+    await page.getByLabel('Bid for Darklings').fill('40')
+    await page.getByLabel('Bid for Witches').fill('0')
+    await submit.tap()
+    await expect(page.getByTestId('auction-setup-panel')).toHaveCount(0)
+    const id = new URL(page.url()).pathname.split('/').pop()
+    if (!id) throw new Error('missing solo ID')
+    const observer = await WsBot.connect(realServerWsURL())
+    try {
+      const read = () => fetchGameState(observer, id, 'Tablet', 10000, true)
+      const initial = await read()
+      expect(initial.turnOrder).toEqual(['Tablet', 'Strong player'])
+      expect(initial.players).toMatchObject({ Tablet: { faction: FactionType.Darklings, victoryPoints: 0, options: { autoLeechMode: 'accept_1' } } })
+      const [home] = setupDwellingCandidateOrder(initial, 'Tablet')
+      await page.setViewportSize({ width: 1180, height: 820 })
+      const nav = page.getByRole('navigation', { name: 'Game sections' })
+      await nav.getByText('Map').tap()
+      await expectPhoneWidth(page)
+      await page.getByRole('button', { name: 'Enlarge map' }).tap()
+      await expect.poll(async () => (await page.getByTestId('hex-grid-canvas').boundingBox())?.width).toBeGreaterThan(1180)
+      await page.getByRole('button', { name: 'Fit map' }).tap()
+      await clickHex(page, home.q, home.r, true)
+      const log = page.getByRole('button', { name: /Game log/ })
+      await expect(log).toContainText(/Bot · Placed dwelling at [A-I]\d+/)
+      await expect(log).toBeInViewport()
+      await page.reload()
+      await log.tap()
+      const entries = page.getByTestId('solo-history-content')
+      await expect(entries).toContainText('Won Darklings at 0 VP')
+      await expect(entries.getByText(/Placed dwelling/)).toHaveCount(3)
+      await page.getByRole('button', { name: 'Close Game log' }).tap()
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap()
+      await expect.poll(async () => (await read()).setupDwellingIndex).toBe(0)
+      await expect(log).not.toContainText('Placed dwelling')
+      await expect(page.getByRole('button', { name: 'Undo', exact: true })).toHaveCount(0)
+      await clickHex(page, home.q, home.r, true)
+      await expect(log).toContainText('Placed dwelling')
+      await page.setViewportSize({ width: 820, height: 1180 })
+      await expectPhoneWidth(page)
+    } finally {
+      observer.close()
+    }
+  })
+})
+
+test.describe('solo on a phone', () => {
+  test.use({ viewport: { width: 360, height: 800 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 })
+  test('tap to set up, rotate, resume and finish six rounds', async ({ page }) => {
+    await playSolo(page, true)
+  })
+})
+
+async function expectPhoneWidth(page: Page) {
+  const width = page.viewportSize()?.width
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
+}
+
+async function playSolo(page: Page, touch: boolean) {
+  await page.goto('/')
+  const section = page.getByRole('region', { name: 'Play against the engine' })
+  const level = section.getByRole('button', { name: /Expert/ })
+  await expect(level).toBeDisabled()
+  await page.getByTestId('lobby-player-name').fill('SoloPlayer')
+  for (const name of ['Apprentice', 'Good player', 'Strong player', 'Expert']) {
+    await expect(section.getByRole('button', { name: new RegExp(name) })).toBeEnabled()
+  }
+  await expect(section.getByRole('button', { name: /Master/ })).toBeDisabled()
+  await section.getByLabel('First player').selectOption(touch ? 'human' : 'bot')
+  await section.getByLabel('Your faction').selectOption('Darklings')
+  await expect(section.getByLabel('Computer faction').locator('option[value="Alchemists"]')).toHaveJSProperty('disabled', true)
+  await section.getByLabel('Computer faction').selectOption('Witches')
+  if (touch) {
+    await expectPhoneWidth(page)
+    await level.tap()
+  } else await level.click()
+  await expect(page).toHaveURL(/\/game\/solo-[a-f0-9]+$/)
+  await expect(page.getByTestId('hex-grid-canvas')).toBeVisible()
+  const nav = page.getByRole('navigation', { name: 'Game sections' })
+  if (touch) {
+    await expectPhoneWidth(page)
+    await nav.getByText('Map').tap()
+    await expect(page.getByTestId('hex-grid-canvas')).toBeInViewport()
+    await page.getByRole('button', { name: 'Enlarge map' }).tap()
+    await expect.poll(async () => (await page.getByTestId('hex-grid-canvas').boundingBox())?.width).toBeGreaterThan(600)
+    await expectPhoneWidth(page)
+  }
+  const id = new URL(page.url()).pathname.split('/').pop()
+  if (!id) throw new Error('missing solo ID')
+  const observer = await WsBot.connect(realServerWsURL())
+  try {
+    const read = async (): Promise<JsonObject> => fetchGameState(observer, id, 'SoloPlayer', 10000, true)
+    const initial = await read()
+    expect(initial.botSimulations).toBe(256)
+    expect(initial.soloDebugCode).toMatch(/^[a-f0-9]{12}$/)
+    await expect(page.getByText(`Debug code: ${String(initial.soloDebugCode)}`)).toBeVisible()
+    expect(initial.turnOrder).toEqual(touch ? ['SoloPlayer', 'Expert'] : ['Expert', 'SoloPlayer'])
+    await expect(page.getByTestId('player-summary-bar')).toContainText('Darklings')
+    await expect(page.getByTestId('player-summary-bar')).toContainText('Witches')
+    let state = initial
+    while (state.setupSubphase === 'dwellings') {
+      const index = Number(state.setupDwellingIndex)
+      const [home] = setupDwellingCandidateOrder(state, 'SoloPlayer')
+      await clickHex(page, home.q, home.r, touch)
+      await expect.poll(async () => Number((await read()).setupDwellingIndex)).toBeGreaterThan(index)
+      state = await read()
+    }
+    expect(state.setupSubphase).toBe('bonus_cards')
+    const bonus = page.locator('[data-testid^="setup-bonus-card-"]').first()
+    if (touch) {
+      await expect(bonus).toBeInViewport()
+      await bonus.tap()
+    } else await bonus.click()
+    await expect.poll(async () => (await read()).phase).toBe(3)
+    if (touch) {
+      const before = await read()
+      await nav.getByRole('button', { name: 'Convert' }).tap()
+      await page.getByRole('button', { name: 'Increase quantity' }).tap()
+      await expect(page.getByTestId('exchange-worker_to_coin')).toContainText('×2')
+      await page.getByTestId('exchange-worker_to_coin').tap()
+      await expect.poll(async () => Number((await read()).revision)).toBeGreaterThan(Number(before.revision))
+      const firstExchange = await read()
+      await page.getByTestId('exchange-priest_to_worker').tap()
+      await expect.poll(async () => Number((await read()).revision)).toBeGreaterThan(Number(firstExchange.revision))
+      await page.getByTestId('conversion-menu').getByRole('button', { name: 'Undo turn' }).tap()
+      await expect.poll(async () => (await read()).players).toEqual(before.players)
+      await expect.poll(async () => (await read()).soloHistory).toEqual(before.soloHistory)
+      await expect(page.getByTestId('conversion-menu')).not.toBeVisible()
+      await nav.getByRole('button', { name: 'Convert' }).tap()
+      await page.getByRole('button', { name: 'Increase quantity' }).tap()
+      await page.getByTestId('exchange-worker_to_coin').tap()
+      await expect.poll(async () => (await read()).players).toEqual(firstExchange.players)
+      await page.getByRole('button', { name: 'Done', exact: true }).tap()
+      const log = page.getByRole('button', { name: /Game log/ })
+      await log.tap()
+      await expect(page.getByTestId('solo-history-content')).toContainText('Converted workers → coins ×2')
+      await page.getByRole('button', { name: 'Close Game log' }).tap()
+      await page.getByRole('button', { name: 'Undo', exact: true }).tap()
+      await expect.poll(async () => (await read()).players).toEqual(before.players)
+      await log.tap()
+      await expect(page.getByTestId('solo-history-content')).not.toContainText('Converted workers')
+      await page.getByRole('button', { name: 'Close Game log' }).tap()
+      await page.getByRole('button', { name: 'Fit map' }).tap()
+      await page.setViewportSize({ width: 800, height: 360 })
+      await expectPhoneWidth(page)
+      await nav.getByText('Players').tap()
+      await expect(page.getByTestId('player-boards')).toBeInViewport()
+      await page.setViewportSize({ width: 390, height: 844 })
+      await expectPhoneWidth(page)
+      await nav.getByText('Players').tap()
+      const conversion = page.getByTestId('player-SoloPlayer-conversion-worker_to_coin')
+      await conversion.scrollIntoViewIfNeeded()
+      await expect(conversion).toBeInViewport({ ratio: 0.95 })
+      await nav.getByText('Cults').tap()
+      await expect(page.getByTestId('cult-tracks')).toBeInViewport({ ratio: 0.9 })
+      await nav.getByText('Tiles').tap()
+      await expect(page.locator('[data-panel="towns"]')).toBeInViewport()
+    }
+    await page.reload()
+    await expect(page.getByTestId('hex-grid-canvas')).toBeVisible()
+    if (touch) {
+      let passes = 0
+      let undidPass = false
+      for (let step = 0; step < 60; step++) {
+        const current = await read()
+        if (current.finished) break
+        const decision = current.pendingDecision as JsonObject | undefined
+        if (decision?.type === 'leech_offer') {
+          await page.getByTestId('leech-offer-0-decline').tap()
+        } else if (current.pendingTurnConfirmationPlayerId === 'SoloPlayer') {
+          if (!undidPass && passes === 1) {
+            await page.getByTestId('turn-end-undo').tap()
+            await expect(page.getByTestId('turn-end-confirm')).toHaveCount(0)
+            await expect.poll(async () => (await read()).pendingTurnConfirmationPlayerId).toBe('')
+            undidPass = true
+            passes--
+          } else {
+            await page.getByTestId('turn-end-confirm').tap()
+          }
+        } else {
+          await nav.getByText('Cards').tap()
+          const cards = page.locator('[data-testid^="passing-card-"]:enabled:not([aria-label*="held by"])')
+          if (passes === 5) {
+            await expect(cards).toHaveCount(0)
+            await nav.getByText('Turn').tap()
+            await page.getByTestId('pass-without-card').tap()
+          } else {
+            await expect(cards).toHaveCount(3)
+            await expect(cards.first()).toBeInViewport()
+            await cards.first().tap()
+          }
+          const confirm = page.getByTestId('confirm-action-confirm')
+          await expect(confirm).toBeInViewport()
+          await confirm.tap()
+          passes++
+        }
+        await expect.poll(async () => Number((await read()).revision)).toBeGreaterThan(Number(current.revision))
+        await expect(page.getByTestId('action-error-message')).toHaveCount(0)
+      }
+      expect(passes).toBe(6)
+      expect(undidPass).toBe(true)
+      await expect(page.getByTestId('final-scoring-modal')).toBeVisible()
+      await expect(page.getByTestId('game-decision-strip')).toContainText('Game over')
+      await expect(page.getByTestId('player-summary-bar')).not.toContainText('TURN')
+      await expectPhoneWidth(page)
+      await page.getByTestId('final-scoring-modal-close').tap()
+      await page.getByRole('button', { name: /Game log/ }).tap()
+      await expect(page.getByTestId('solo-history-content').locator('li[data-opponent="true"]').filter({ hasText: 'Passed' })).toHaveCount(6)
+      await page.getByRole('button', { name: 'Close Game log' }).tap()
+    }
+    const back = page.getByRole('link', { name: 'Back to lobby' })
+    if (touch) await back.tap()
+    else await back.click()
+    await expect(section).toBeVisible()
+  } finally {
+    observer.close()
+  }
+}
+
 test.describe('Auction Setup UI Click-Driven (Real Server)', () => {
   test.setTimeout(360_000)
 

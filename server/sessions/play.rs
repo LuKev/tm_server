@@ -95,6 +95,11 @@ impl<const N: usize> Session<N> {
     pub fn state(&self) -> &Game<usize, N> {
         &self.game
     }
+    /// Unlike the saved replay, this includes unconfirmed actions (e.g. a
+    /// building that has just triggered an opponent's leech decision).
+    pub fn live_events(&self) -> &[Event] {
+        &self.history
+    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -120,6 +125,9 @@ impl<const N: usize> Session<N> {
     }
     pub fn confirmation(&self) -> Option<usize> {
         self.pending.as_ref().map(|p| p.owner)
+    }
+    pub fn can_undo(&self) -> bool {
+        self.committed_len() < self.history.len()
     }
     fn resolving_pass_rewards(&self) -> bool {
         self.game.pending_variant()
@@ -438,11 +446,10 @@ mod tests {
         let mut rng = tm_core::random::Random(143);
         for _ in 0..1024 {
             let Some(owner) = s.decision() else { break };
-            let cmd = if s
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.kind == Confirmation::Passed || s.game.after_main_action())
-            {
+            let cmd = if s.pending.as_ref().is_some_and(|p| match p.kind {
+                Confirmation::Passed => !s.resolving_pass_rewards(),
+                Confirmation::Main => s.game.after_main_action(),
+            }) {
                 Command::Confirm
             } else {
                 let actions = s.state().choices();

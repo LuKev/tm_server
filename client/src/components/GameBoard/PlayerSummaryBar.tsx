@@ -1,5 +1,5 @@
 import React from 'react';
-import { BonusCardType, FactionType, type GameState, type PlayerState } from '../../types/game.types';
+import { BonusCardType, FactionType, GamePhase, type GameState, type IncomePreview, type PlayerState } from '../../types/game.types';
 import { FACTIONS } from '../../data/factions';
 import { FACTION_COLORS } from '../../utils/colors';
 import { CoinIcon, WorkerIcon, PriestIcon, PowerCircleIcon } from '../shared/Icons';
@@ -27,6 +27,25 @@ const resolveFactionType = (player: PlayerState): FactionType | null => {
   return null;
 };
 
+const resources = [['coins', 'C'], ['workers', 'W'], ['priests', 'P'], ['power', 'PW']] as const;
+
+function NextIncome({ income }: { income: IncomePreview }) {
+  const { cult, powerTokens = 0 } = income;
+  const cultAmounts = cult && resources
+    .filter(([key]) => cult[key] > 0)
+    .map(([key, unit]) => `+${String(cult[key])}${unit}`)
+    .join(' ');
+  return (
+    <div className="summary-income">
+      <strong>Next Income</strong>
+      {resources.map(([key, unit]) => <span key={key}>+{income[key]}{unit}</span>)}
+      {cultAmounts && <span>(incl. {cultAmounts} from cults)</span>}
+      {income.spades > 0 && <span>+{income.spades} cult spade{income.spades === 1 ? '' : 's'}</span>}
+      {powerTokens > 0 && <span>+{powerTokens} cult power token{powerTokens === 1 ? '' : 's'}</span>}
+    </div>
+  );
+}
+
 export const PlayerSummaryBar: React.FC<{ gameState: GameState; localPlayerId?: string | null; showIncomePreview?: boolean }> = ({
   gameState,
   localPlayerId,
@@ -39,8 +58,10 @@ export const PlayerSummaryBar: React.FC<{ gameState: GameState; localPlayerId?: 
       ? gameState.turnOrder
       : Object.keys(gameState.players).sort();
 
-  const currentPlayerId = gameState.turnOrder?.[gameState.currentTurn];
+  const currentPlayerId = gameState.phase === GamePhase.End ? undefined : gameState.turnOrder?.[gameState.currentTurn];
   const playerCount = playerIds.length;
+  const incomePending = (gameState.round?.round ?? 0) < 6
+    || Object.values(gameState.pendingCultRewardSpades ?? {}).some(count => count > 0);
 
   // Height is controlled by the surrounding grid item (we render full height).
   return (
@@ -65,6 +86,7 @@ export const PlayerSummaryBar: React.FC<{ gameState: GameState; localPlayerId?: 
         const turnOrderNumber = turnOrderIndex !== -1 ? turnOrderIndex + 1 : idx + 1;
 
         const factionType = resolveFactionType(player) ?? FactionType.Unknown;
+        const factionName = FACTIONS.find(f => f.id === factionType)?.name;
         const factionColor = FACTION_COLORS[factionType] ?? '#9ca3af';
         const isCurrent = pid === currentPlayerId;
         const isLocal = !!localPlayerId && pid === localPlayerId;
@@ -102,8 +124,9 @@ export const PlayerSummaryBar: React.FC<{ gameState: GameState; localPlayerId?: 
                 />
                 <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', color: 'var(--game-text)', fontWeight: 600, minWidth: 0 }}>
                   <span style={{ flexShrink: 0 }}>#{turnOrderNumber}</span>
-                  <span title={player.name} style={{ maxWidth: '8rem', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    {player.name}
+                  <span className="summary-identity" title={player.name}>
+                    <strong>{factionName}</strong>
+                    <span>{player.name}</span>
                   </span>
                   <span style={{ color: '#9ca3af' }}>|</span>
                   <span style={{ fontWeight: 700, flexShrink: 0, whiteSpace: 'nowrap' }}>{vp} VP</span>
@@ -157,17 +180,8 @@ export const PlayerSummaryBar: React.FC<{ gameState: GameState; localPlayerId?: 
               </div>
             </div>
 
-            {(showIncomePreview && (gameState.round?.round ?? 0) <= 5 && incomePreview) && (
-              <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', marginTop: '0.2rem', minWidth: 0, fontSize: '0.7rem', lineHeight: 1, color: '#4b5563' }}>
-                <span style={{ fontWeight: 600, color: '#6b7280' }}>Next Income</span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>+{incomePreview.coins}C</span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>+{incomePreview.workers}W</span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>+{incomePreview.priests}P</span>
-                <span style={{ fontVariantNumeric: 'tabular-nums' }}>+{incomePreview.power}PW</span>
-                {(incomePreview.spades ?? 0) > 0 && (
-                  <span style={{ fontVariantNumeric: 'tabular-nums' }}>+{incomePreview.spades}SP</span>
-                )}
-              </div>
+            {showIncomePreview && incomePending && incomePreview && (
+              <NextIncome income={incomePreview} />
             )}
           </div>
         );

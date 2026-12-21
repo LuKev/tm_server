@@ -19,6 +19,7 @@ FROM debian:bookworm-slim
 WORKDIR /app
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out ./out
+COPY --from=build /src/web/models ./web/models
 RUN mkdir scripts && chown nobody:nogroup scripts
 USER nobody
 CMD ["./out"]

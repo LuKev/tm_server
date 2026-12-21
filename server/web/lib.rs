@@ -1,4 +1,5 @@
 mod actions;
+mod history;
 mod play;
 pub mod table;
 

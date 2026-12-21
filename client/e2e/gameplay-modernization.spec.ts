@@ -13,6 +13,59 @@ async function openGame(page: Page, state = makeBaseGameState()): Promise<void> 
   await expect(page.getByTestId('hex-grid-canvas')).toBeVisible()
 }
 
+test('a player without a legal target can forfeit a cult spade without selecting a hex', async ({ page }) => {
+  await page.setViewportSize({ width: 820, height: 1180 })
+  const state = makeBaseGameState({
+    pendingCultRewardSpades: { p1: 1 },
+    pendingDecision: { type: 'cult_reward_spade', playerId: 'p1', spadesRemaining: 1, canTransform: false },
+  })
+  state.players.p1.faction = FactionType.Darklings
+  await openGame(page, state)
+  const forfeit = page.getByRole('button', { name: 'Forfeit 1 cult spade', exact: true })
+  await expect(forfeit).toBeVisible({ timeout: 3000 })
+  await expect(page.getByText('No legal transformation is available.')).toBeVisible()
+  await forfeit.click()
+  await waitForPerformAction(page, 'discard_pending_spade', { count: 1 })
+  await acknowledgeLastAction(page)
+  await emitWs(page, { type: 'game_state_update', payload: {
+    ...state, pendingCultRewardSpades: {}, pendingDecision: { type: 'turn_confirmation', playerId: 'p1' },
+  } })
+  await expect(forfeit).toHaveCount(0)
+  await expect(page.getByTestId('game-decision-strip')).toContainText('confirm or undo')
+  await page.getByTestId('turn-end-confirm').click()
+  await waitForPerformAction(page, 'confirm_turn', {})
+})
+
+test('Giants can still transform with two cult spades in one native action', async ({ page }) => {
+  const state = makeBaseGameState({
+    pendingCultRewardSpades: { p1: 2 },
+    pendingDecision: { type: 'cult_reward_spade', playerId: 'p1', spadesRemaining: 2, canTransform: true },
+  })
+  state.players.p1.faction = FactionType.Giants
+  await openGame(page, state)
+  await expect(page.getByRole('button', { name: 'Forfeit 2 cult spades' })).toBeVisible()
+  await clickHex(page, 3, 5)
+  await expect(page.getByText('Use 2 of 2 cult spades')).toBeVisible()
+  await page.getByTestId('hex-action-submit').click()
+  await waitForPerformAction(page, 'use_cult_spade', { hex: { q: 3, r: 5 }, targetTerrain: TerrainType.Wasteland })
+})
+
+test('Darklings can spend both cult spades on F4 in one submission or choose blue', async ({ page }) => {
+  const state = makeBaseGameState({ pendingCultRewardSpades: { p1: 2 } })
+  state.players.p1.faction = FactionType.Darklings
+  await openGame(page, state)
+  await clickHex(page, 3, 5)
+  const wheel = page.getByTestId('hex-action-target-terrain')
+  await expect(wheel.getByRole('button', { name: 'Swamp' })).toHaveAttribute('aria-pressed', 'true')
+  await expect(wheel.getByRole('button', { name: 'Desert' })).toBeDisabled()
+  await wheel.getByRole('button', { name: 'Lake' }).click()
+  await expect(page.getByText('Use 1 of 2 cult spades')).toBeVisible()
+  await wheel.getByRole('button', { name: 'Swamp' }).click()
+  await expect(page.getByText('Use 2 of 2 cult spades')).toBeVisible()
+  await page.getByTestId('hex-action-submit').click()
+  await waitForPerformAction(page, 'use_cult_spade', { hex: { q: 3, r: 5 }, targetTerrain: TerrainType.Swamp, spades: 2 })
+})
+
 test('two-spade draft is atomic, ignores duplicate submit, and survives rejection', async ({ page }) => {
   await openGame(page)
   await page.getByTestId(`power-action-${String(PowerActionType.DoubleSpade)}`).click()
@@ -21,7 +74,7 @@ test('two-spade draft is atomic, ignores duplicate submit, and survives rejectio
   await page.getByTestId('hex-action-mode').selectOption('transform_only')
   await page.getByTestId('power-spade-second-target').click()
   await clickHex(page, 2, 0)
-  await page.getByTestId('power-spade-second-terrain').selectOption(String(TerrainType.Plains))
+  await page.getByTestId('power-spade-second-terrain').getByRole('button', { name: 'Plains' }).click()
   await clearSentMessages(page)
   await page.getByTestId('hex-action-submit').click()
   const params = {
@@ -35,7 +88,7 @@ test('two-spade draft is atomic, ignores duplicate submit, and survives rejectio
   expect(await page.evaluate(() => window.__tmE2E?.performActions().length)).toBe(1)
   await acknowledgeLastAction(page, 'action_rejected', 'Target is not reachable')
   await expect(page.getByRole('alert')).toContainText('Target is not reachable')
-  await expect(page.getByTestId('power-spade-second-terrain')).toHaveValue(String(TerrainType.Plains))
+  await expect(page.getByTestId('power-spade-second-terrain').getByRole('button', { name: 'Plains' })).toHaveAttribute('aria-pressed', 'true')
   await page.getByTestId('hex-action-submit').click()
   await acknowledgeLastAction(page)
   await expect(page.getByTestId('hex-action-submit')).toHaveCount(0)

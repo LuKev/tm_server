@@ -159,6 +159,42 @@
   gap: 12px;
 }
 
+.solo-setup {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 172px), 1fr));
+  gap: 12px;
+}
+.solo-setup .lobby-select { color-scheme: dark; background-color: #243330; }
+@media (pointer: coarse) {
+  .solo-setup .lobby-select { min-height: 44px; font-size: 16px; }
+}
+.lobby-levels {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(124px, 1fr));
+  gap: 10px;
+}
+
+.lobby-levels .lobby-button {
+  padding: 12px 4px;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 1rem;
+}
+
+.lobby-levels small {
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.lobby-levels .lobby-button:enabled {
+  border-color: #65c9a477;
+  background: #23694f66;
+}
+
+.lobby-levels .lobby-button:enabled:hover {
+  background: #267455;
+}
+
 .lobby-option-list {
   display: grid;
   gap: 14px;
