@@ -116,6 +116,139 @@ mod rule_tests {
     }
 
     #[test]
+    fn competitive_town_supply_is_independent_of_shipping_card_draw() {
+        use crate::position::{Move, NativePosition, Stage};
+        use crate::{rounds::SetupProfile, Position};
+        let mut base_key = None;
+        for profile in [SetupProfile::Base, SetupProfile::Competitive] {
+            let mut draw = SetupDraw::sample(17);
+            draw.profile = profile;
+            let mut p = NativePosition::new([Faction::Mermaids, Faction::Giants], draw).unwrap();
+            let key = p.key();
+            while matches!(p.stage(), Stage::Setup(_)) {
+                p.apply(&p.legal_actions()[0]).unwrap();
+            }
+            let Stage::Play(g) = p.stage() else {
+                unreachable!()
+            };
+            let mut g = g.clone();
+            let mut anchors = g
+                .structures
+                .iter()
+                .filter(|(_, b)| b.owner == Player::First)
+                .map(|(&h, _)| h);
+            let at = anchors.next().unwrap();
+            let next = anchors.next().unwrap();
+            g.initial_town(at);
+            let tiles = |g: &Game| {
+                g.reward_choices()
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        RewardAction::Town { tile, .. } => Some(tile),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            };
+            if profile == SetupProfile::Base {
+                base_key = Some((key, p.key()));
+                assert_eq!(tiles(&g), TownTile::ALL);
+                continue;
+            }
+            let (setup, play) = base_key.unwrap();
+            assert_ne!(key, setup);
+            assert_ne!(p.key(), play);
+            assert_eq!(tiles(&g), TownTile::PLAYABLE);
+            for (i, tile) in [TownTile::Shipping, TownTile::Points, TownTile::DoubleCult]
+                .into_iter()
+                .enumerate()
+            {
+                let reward = Action::Reward(RewardAction::Town { at, tile });
+                let action = Move::Play(reward);
+                assert_eq!(Move::from_bytes(action.bytes()), Some(action));
+                let mut taken = g.clone();
+                taken.apply(Player::First, reward).unwrap();
+                taken.initial_town(next);
+                assert_eq!(tiles(&taken).contains(&tile), tile == TownTile::Shipping);
+                let mut global = [0.; crate::features::GLOBALS];
+                let mut board = vec![0.; crate::features::PLANES * crate::features::CELLS];
+                taken.fill_features(Player::Second, &mut board, &mut global);
+                assert_eq!(global[176 + 74 + i], 0.5);
+                if tile == TownTile::Shipping {
+                    taken.town_tiles.insert(next, (Player::Second, tile));
+                    assert!(!tiles(&taken).contains(&tile));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn sanctuary_town_and_favor_can_spend_the_key_in_either_order() {
+        let mut g = prepared(Faction::Witches, Faction::Giants);
+        let p = Player::First;
+        g.structures.clear();
+        g.cults = Cults::new([[7, 0, 9, 0], [0; 4]]).unwrap();
+        for x in [0, 2] {
+            g.construct(p, Hex(x, 0), Building::TradingHouse).unwrap();
+        }
+        g.construct(p, Hex(1, 0), Building::Sanctuary).unwrap();
+        let town = RewardAction::Town {
+            at: g.pending_towns()[0],
+            tile: TownTile::Cult,
+        };
+        let favor = RewardAction::Favor(0);
+        for (first, second, expected) in
+            [(town, favor, [9, 1, 10, 1]), (favor, town, [10, 1, 9, 1])]
+        {
+            let mut test = g.clone();
+            test.apply_reward(p, first).unwrap();
+            test.apply_reward(p, second).unwrap();
+            assert_eq!(test.cult_positions(p), expected);
+            assert!(test.pending_towns().is_empty());
+            assert_eq!(test.pending_favors(), 0);
+        }
+    }
+
+    #[test]
+    fn chaos_magicians_cannot_be_forced_to_take_unavailable_favors() {
+        let mut g = prepared(Faction::ChaosMagicians, Faction::Witches);
+        let p = Player::First;
+        g.structures.clear();
+        g.favors[1][..4].fill(true);
+        g.favors[0][4..11].fill(true);
+        g.construct(p, Hex(0, 0), Building::Temple).unwrap();
+        assert_eq!(g.pending_favors(), 1);
+        assert_eq!(g.reward_choices(), vec![RewardAction::Favor(11)]);
+        g.apply_reward(p, RewardAction::Favor(11)).unwrap();
+        g.construct(p, Hex(0, 0), Building::Sanctuary).unwrap();
+        assert_eq!(g.pending_favors(), 0);
+        assert!(!g.choices().is_empty());
+    }
+
+    #[test]
+    fn fourth_player_cannot_take_a_fourth_copy_of_a_favor() {
+        use Faction::*;
+        let mut setup = Setup::multiplayer(
+            [Witches, Dwarves, Fakirs, Mermaids],
+            [20; 4],
+            &[0, 1, 2, 3, 4, 5, 6],
+        )
+        .unwrap();
+        while let Some(owner) = setup.owner() {
+            setup.apply(owner, setup.legal_actions()[0]).unwrap();
+        }
+        let mut g = Game::from_setup(&setup, SetupDraw::sample(17).scoring).unwrap();
+        for i in 1..4 {
+            g.favors[i][4] = true;
+        }
+        g.structures.clear();
+        g.construct(0, Hex(0, 0), Building::Temple).unwrap();
+        assert_eq!(g.favor_stock(4), 0);
+        assert!(!g.reward_choices().contains(&RewardAction::Favor(4)));
+        assert!(g.apply_reward(0, RewardAction::Favor(4)).is_err());
+        g.apply_reward(0, RewardAction::Favor(5)).unwrap();
+    }
+
+    #[test]
     fn pending_leech_blocks_favor_and_finish_turn_in_the_real_game() {
         use crate::leech::{Offer, Response};
         let [first, second] = Player::ALL;
@@ -394,6 +527,9 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
     pub fn starting_terrain(&self, seat: P) -> Option<u8> {
         self.starting[seat.index()]
     }
+    pub fn faction(&self, seat: P) -> Faction {
+        self.factions[seat.index()]
+    }
     pub fn home(&self, seat: P) -> u8 {
         let f = self.factions[seat.index()];
         if f.color() == 10 {
@@ -606,7 +742,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         used < cap
     }
 
-    fn owns_stronghold(&self, seat: P) -> bool {
+    pub fn owns_stronghold(&self, seat: P) -> bool {
         self.structures
             .values()
             .any(|s| s.owner == seat && s.kind == Building::Stronghold)
@@ -620,7 +756,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         self.cult_priests[seat.index()].iter().flatten().sum()
     }
 
-    fn priest_capacity(&self, seat: P) -> u32 {
+    pub fn priest_capacity(&self, seat: P) -> u32 {
         7u32.saturating_sub(
             self.wallet(seat).resources.priests
                 + u32::from(self.priests_on_board(seat))
@@ -700,6 +836,19 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         actions
     }
 
+    /// Gross resources due before the next action round and the cult portion of that total.
+    pub fn next_round_income(
+        &self,
+        seat: P,
+    ) -> Option<(crate::economy::Income, crate::rounds::CultReward)> {
+        self.rounds.next_income(
+            seat,
+            self.cult_positions(seat),
+            self.income_context()[seat.index()],
+        )
+    }
+
+    /// Income phase only, using the held cards (also used by automatic actions).
     pub fn income_preview(&self, seat: P) -> crate::economy::Income {
         self.rounds
             .income(seat, self.income_context()[seat.index()])

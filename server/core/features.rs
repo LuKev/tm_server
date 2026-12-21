@@ -58,6 +58,24 @@ pub(crate) fn seat_start(seat: Player, observer: Player) -> usize {
     96 + 80 * role(seat, observer)
 }
 
+// The legacy card ranges end immediately before faction and favor inputs.
+// Use reserved slots for the shipping card rather than shifting learned weights.
+pub(crate) fn available_card_slot(card: u8) -> usize {
+    if card == 9 {
+        272
+    } else {
+        78 + 2 * usize::from(card)
+    }
+}
+
+pub(crate) fn held_card_slot(card: u8) -> usize {
+    if card == 9 {
+        77
+    } else {
+        30 + usize::from(card)
+    }
+}
+
 /// The two spatial gathers in canonical target order, if present.
 pub fn hexes(action: Move) -> [Option<Hex>; 2] {
     let first = match action {
@@ -118,6 +136,7 @@ fn encode_action(action: Move) -> Result<([f32; ACTIONS], [Option<usize>; 2]), S
 pub fn encode(position: &NativePosition, actions: &[Move]) -> Result<Encoded, String> {
     let observer = position.decision_owner();
     let mut global = [0.0; GLOBALS];
+    global[17] = f32::from(position.profile == crate::rounds::SetupProfile::Competitive);
     let mut spatial = vec![0.0; PLANES * CELLS];
     for (i, tile) in position.schedule().tiles().into_iter().enumerate() {
         global[18 + 9 * i + tile as usize] = 1.0;
@@ -153,11 +172,11 @@ pub fn encode(position: &NativePosition, actions: &[Move]) -> Result<Encoded, St
                     start.cult,
                 );
                 if let Some(card) = setup.held_cards()[p.index()] {
-                    global[seat_start(p, observer) + 30 + usize::from(card)] = 1.0;
+                    global[seat_start(p, observer) + held_card_slot(card)] = 1.0;
                 }
             }
             for card in setup.available_cards() {
-                global[78 + 2 * usize::from(card)] = 1.0;
+                global[available_card_slot(card)] = 1.0;
             }
         }
         Stage::Play(game) => game.fill_features(observer, &mut spatial, &mut global),

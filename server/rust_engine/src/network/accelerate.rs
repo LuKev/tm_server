@@ -1,11 +1,12 @@
-//! macOS CPU acceleration. The row-major im2col matrix keeps the same
-//! channel/offset order as the portable weights, including masked corners.
+//! Row-major CBLAS for paired training; macOS also uses it for the hex CNN.
 
 const ROW_MAJOR: i32 = 101;
 const NO_TRANS: i32 = 111;
 const TRANS: i32 = 112;
 
-#[link(name = "Accelerate", kind = "framework")]
+// Both backends use the LP64 CBLAS ABI (32-bit dimensions and strides).
+#[cfg_attr(target_os = "macos", link(name = "Accelerate", kind = "framework"))]
+#[cfg_attr(target_os = "linux", link(name = "openblas"))]
 extern "C" {
     fn cblas_sgemm(
         order: i32,
@@ -25,7 +26,13 @@ extern "C" {
     );
 }
 
-fn gemm(a: (&[f32], bool), b: (&[f32], bool), shape: [usize; 3], result: &mut [f32], beta: f32) {
+pub(crate) fn gemm(
+    a: (&[f32], bool),
+    b: (&[f32], bool),
+    shape: [usize; 3],
+    result: &mut [f32],
+    beta: f32,
+) {
     let [m, n, k] = shape;
     let (a, at) = a;
     let (b, bt) = b;
@@ -55,12 +62,14 @@ fn gemm(a: (&[f32], bool), b: (&[f32], bool), shape: [usize; 3], result: &mut [f
     }
 }
 
+#[cfg(target_os = "macos")]
 struct Columns {
     height: usize,
     width: usize,
     cells: usize,
 }
 
+#[cfg(target_os = "macos")]
 impl Columns {
     fn valid_rows(&self) -> impl Iterator<Item = (usize, usize, usize, usize)> + '_ {
         super::HEX_OFFSETS.into_iter().flat_map(move |(kr, kc)| {
@@ -109,6 +118,7 @@ impl Columns {
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn conv(
     height: usize,
     width: usize,
@@ -134,6 +144,7 @@ pub(super) fn conv(
     output
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn conv_backward(
     height: usize,
     width: usize,

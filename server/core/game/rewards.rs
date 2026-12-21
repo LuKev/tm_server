@@ -252,9 +252,27 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         });
     }
 
+    pub fn favor_stock(&self, i: usize) -> u8 {
+        let copies: u8 = if i < 4 { 1 } else { 3 };
+        let taken: u8 = self
+            .favors
+            .iter()
+            .zip(&self.variants)
+            .map(|(tiles, state)| u8::from(tiles[i]) + state.duplicates[i])
+            .sum();
+        copies.saturating_sub(taken)
+    }
+
     fn favor_available(&self, seat: P, id: u8) -> bool {
         let i = id as usize;
-        i < 12 && !self.favors[seat.index()][i] && (i >= 4 || self.favors.iter().all(|f| !f[i]))
+        i < 12 && !self.favors[seat.index()][i] && self.favor_stock(i) > 0
+    }
+
+    pub(super) fn grant_favors(&mut self, seat: P, count: usize) {
+        self.obligations.favor = (0..12)
+            .filter(|&id| self.favor_available(seat, id))
+            .take(count)
+            .count() as u8;
     }
 
     pub(super) fn bump_cult(
@@ -732,7 +750,9 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     .fold(0u8, |mask, t| mask | (1 << t as u8));
                 let key_capacity =
                     (self.keys[seat.index()] + self.obligations.towns.len() as i32).max(0) as u32;
-                if candidates.count_ones() > key_capacity {
+                if key_capacity == 0 {
+                    self.all_cults(seat, 0)?;
+                } else if candidates.count_ones() > key_capacity {
                     self.obligations.top = Some((candidates, key_capacity));
                 } else {
                     self.all_cults(seat, candidates)?;

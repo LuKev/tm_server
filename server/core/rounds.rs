@@ -1,7 +1,9 @@
 //! Round order, bonus-card transfers and the cult-reward income interlude.
 
 use crate::cult::{Cults, Track};
-use crate::economy::{air_favor_pass_points, round_income, BonusCard, Building, Buildings, Income};
+use crate::economy::{
+    air_favor_pass_points, recurring_income, BonusCard, Building, Buildings, Income,
+};
 use crate::random::Random;
 use crate::resources::Wallet;
 use crate::setup::{Faction, Setup};
@@ -127,20 +129,41 @@ impl Schedule {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SetupProfile {
+    Base,
+    Competitive,
+}
+
+impl SetupProfile {
+    pub(crate) fn deck_size(self) -> usize {
+        match self {
+            Self::Base => 9,
+            Self::Competitive => 10,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SetupDraw {
+    pub profile: SetupProfile,
     pub scoring: Schedule,
     pub cards: [u8; 5],
 }
 
 impl SetupDraw {
     pub fn sample(seed: u64) -> Self {
+        Self::sample_for(seed, SetupProfile::Base)
+    }
+
+    pub fn sample_for(seed: u64, profile: SetupProfile) -> Self {
         let mut rng = Random(seed);
         let scoring = Schedule::sample(&mut rng, ScoringTile::ALL.to_vec());
-        let mut cards = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+        let mut cards = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9];
         for i in 0..5 {
-            cards.swap(i, i + rng.index(9 - i));
+            cards.swap(i, i + rng.index(profile.deck_size() - i));
         }
         Self {
+            profile,
             scoring,
             cards: cards[..5].try_into().unwrap(),
         }
@@ -160,6 +183,13 @@ pub struct IncomeContext {
     pub favors: [bool; 12],
     pub priests_on_board: u8,
     pub engineer_bridge_count: u8,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct CultReward {
+    pub income: Income,
+    pub spades: u8,
+    pub power_tokens: u8,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -312,17 +342,21 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
     }
 
     pub fn pass_choices(&self) -> Vec<Option<u8>> {
-        let Phase::Action { owner, .. } = self.phase else {
-            return Vec::new();
-        };
-        let mut choices: Vec<_> = self.available.keys().copied().collect();
-        choices.push(self.card(owner).id());
-        choices.sort_unstable();
-        (self.round == 6)
-            .then_some(None)
-            .into_iter()
-            .chain(choices.into_iter().map(Some))
-            .collect()
+        #[cfg(feature = "archive_passes")]
+        if let Phase::Action { owner, .. } = self.phase {
+            let mut choices: Vec<_> = self.available.keys().copied().map(Some).collect();
+            choices.push(Some(self.card(owner).id()));
+            if self.round == 6 {
+                choices.push(None);
+            }
+            choices.sort_unstable();
+            return choices;
+        }
+        match self.phase {
+            Phase::Action { .. } if self.round == 6 => vec![None],
+            Phase::Action { .. } => self.available.keys().copied().map(Some).collect(),
+            _ => Vec::new(),
+        }
     }
 
     pub fn order(&self) -> &[P; N] {
@@ -454,6 +488,35 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
         Ok(())
     }
 
+    fn cult_reward(&self, seat: P, positions: [u8; 4], ctx: IncomeContext) -> CultReward {
+        let i = seat.into();
+        let (mut income, mut spades) = self.tile().cult_reward(positions);
+        if self.tile() == ScoringTile::TemplePriest {
+            income.coins = 2 * u32::from(self.priests_sent[i]);
+        }
+        let mut power_tokens = 0;
+        match self.factions[i] {
+            Faction::Archivists => return CultReward::default(),
+            Faction::Treasurers if ctx.buildings.count(Building::Stronghold) > 0 => {
+                income.coins *= 2;
+                income.priests *= 2;
+                income.workers *= 2;
+            }
+            Faction::Prospectors => {
+                income.priests += u32::from(spades);
+                spades = 0;
+            }
+            Faction::Riverwalkers => spades = 0,
+            Faction::Dragonlords => power_tokens = std::mem::take(&mut spades),
+            _ => (),
+        }
+        CultReward {
+            income,
+            spades,
+            power_tokens,
+        }
+    }
+
     fn advance(
         &mut self,
         opener: P,
@@ -465,40 +528,21 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
             return Ok(());
         }
         self.available.values_mut().for_each(|coins| *coins += 1);
-        let previous = self.tile();
-        self.round += 1;
         let mut remaining = [0; N];
         for seat in self.order {
             let i = seat.into();
-            let (mut reward, mut spades) = previous.cult_reward(cults.positions(seat));
-            if previous == ScoringTile::TemplePriest {
-                reward.coins += 2 * u32::from(self.priests_sent[i]);
+            let reward = self.cult_reward(seat, cults.positions(seat), context[i]);
+            if self.tile() == ScoringTile::TemplePriest {
                 self.priests_sent[i] = 0;
             }
-            match self.factions[i] {
-                Faction::Archivists => continue,
-                Faction::Treasurers if context[i].buildings.count(Building::Stronghold) > 0 => {
-                    reward.coins *= 2;
-                    reward.priests *= 2;
-                    reward.workers *= 2;
-                }
-                Faction::Prospectors => {
-                    reward.priests += u32::from(spades);
-                    spades = 0;
-                }
-                Faction::Riverwalkers => spades = 0,
-                Faction::Dragonlords => {
-                    self.wallet_mut(seat).resources.power.one += u32::from(spades);
-                    spades = 0;
-                }
-                _ => (),
-            }
-            reward.apply(
-                &mut self.wallet_mut(seat).resources,
-                context[i].priests_on_board,
-            )?;
-            remaining[i] = spades;
+            let resources = &mut self.wallet_mut(seat).resources;
+            resources.power.one += u32::from(reward.power_tokens);
+            reward
+                .income
+                .apply(resources, context[i].priests_on_board)?;
+            remaining[i] = reward.spades;
         }
+        self.round += 1;
         if remaining == [0; N] {
             self.start_income(opener, context)
         } else {
@@ -534,16 +578,40 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
         Ok(())
     }
 
+    pub(crate) fn next_income(
+        &self,
+        seat: P,
+        positions: [u8; 4],
+        ctx: IncomeContext,
+    ) -> Option<(Income, CultReward)> {
+        let reward = match self.phase {
+            Phase::Action { .. } if self.round < 6 => self.cult_reward(seat, positions, ctx),
+            // The round number has advanced and non-spade rewards are already paid.
+            Phase::CultSpades { remaining, .. } => CultReward {
+                spades: remaining[seat.into()],
+                ..CultReward::default()
+            },
+            _ => return None,
+        };
+        let income = if self.passed().contains(&seat) {
+            self.income(seat, ctx)
+        } else {
+            self.recurring_income(seat, ctx)
+        };
+        Some((income + reward.income, reward))
+    }
+
     pub(crate) fn income(&self, seat: P, ctx: IncomeContext) -> Income {
-        let faction = self.factions[seat.into()];
-        let mut income = round_income(faction, ctx.buildings, self.card(seat), ctx.favors);
-        if let Some(extra) = self.extra_card(seat) {
-            let other = extra.income();
-            income.coins += other.coins;
-            income.workers += other.workers;
-            income.priests += other.priests;
-            income.power += other.power;
+        let income = self.recurring_income(seat, ctx) + self.card(seat).income();
+        match self.extra_card(seat) {
+            Some(extra) => income + extra.income(),
+            None => income,
         }
+    }
+
+    fn recurring_income(&self, seat: P, ctx: IncomeContext) -> Income {
+        let faction = self.factions[seat.into()];
+        let mut income = recurring_income(faction, ctx.buildings, ctx.favors);
         if faction == Faction::ChashDallah {
             let track = u32::from(self.chash);
             income.coins += track / 2 * 2;
@@ -632,6 +700,84 @@ impl<P: crate::Seat, const N: usize> Rounds<P, N> {
         );
         assert!(self.available.values().all(|&coins| coins <= self.round));
         assert!(self.second_choice.is_none());
+    }
+}
+
+#[test]
+fn forecast_matches_payout_for_every_round_tile() {
+    use ScoringTile::*;
+    let mut setup = Setup::multiplayer(
+        [Faction::Witches, Faction::Giants],
+        [20; 2],
+        &[0, 1, 2, 3, 6],
+    )
+    .unwrap();
+    while let Some(owner) = setup.owner() {
+        let action = match setup.stage() {
+            crate::setup::Stage::ChooseCard(0) => crate::setup::Action::BonusCard(6),
+            _ => setup.legal_actions()[0],
+        };
+        setup.apply(owner, action).unwrap();
+    }
+    let ctx = [IncomeContext::default(); 2];
+    let cults = Cults::new([[8, 8, 8, 8], [0; 4]]).unwrap();
+    for tile in ScoringTile::PLAYABLE {
+        let mut rest = ScoringTile::PLAYABLE.into_iter().filter(|&t| t != tile);
+        let schedule = Schedule::new(std::array::from_fn(|i| {
+            if i == 0 {
+                tile
+            } else {
+                rest.next().unwrap()
+            }
+        }))
+        .unwrap();
+        let mut rounds = Rounds::new(&setup, schedule).unwrap();
+        rounds.sent_priest(0);
+        rounds.sent_priest(0);
+        let preview =
+            |r: &Rounds<usize, 2>| r.next_income(0, cults.positions(0usize), ctx[0]).unwrap();
+        let (before, reward) = preview(&rounds);
+        let expected = match tile {
+            DwellingWater => [0, 0, 2, 0, 0],
+            DwellingFire => [0, 0, 0, 8, 0],
+            TradingHouseWater | TradingHouseAir | Town => [0, 0, 0, 0, 2],
+            StrongholdFire | StrongholdAir => [0, 4, 0, 0, 0],
+            TemplePriest => [4, 0, 0, 0, 0],
+            Spades => [8, 0, 0, 0, 0],
+        };
+        let c = reward.income;
+        assert_eq!(
+            [
+                c.coins,
+                c.workers,
+                c.priests,
+                c.power,
+                u32::from(reward.spades)
+            ],
+            expected
+        );
+        // The six-coin card is returned, not paid a second time.
+        assert_eq!(
+            before,
+            Income {
+                workers: 1,
+                ..Income::default()
+            } + c
+        );
+        rounds.pass(0, Some(3), cults, ctx).unwrap();
+        let (after, _) = preview(&rounds);
+        assert_eq!(after, before + BonusCard::from_id(3).unwrap().income());
+        let mut resources = rounds.wallet(0).resources;
+        after.apply(&mut resources, 0).unwrap();
+        rounds.pass(1, Some(2), cults, ctx).unwrap();
+        if reward.spades > 0 {
+            assert_eq!(preview(&rounds).1.spades, 2);
+            rounds.consume_reward_spades(0, 1, ctx).unwrap();
+            assert_eq!(preview(&rounds).1.spades, 1);
+            assert_eq!(preview(&rounds).0, after);
+            rounds.consume_reward_spades(0, 1, ctx).unwrap();
+        }
+        assert_eq!(rounds.wallet(0).resources, resources, "{tile:?}");
     }
 }
 

@@ -2,7 +2,7 @@ use super::artifact::{framed, open_frame, sha256, Digest, Reader};
 use crate::{
     position::{Move, NativePosition},
     random::Random,
-    rounds::{Schedule, ScoringTile, SetupDraw},
+    rounds::{Schedule, ScoringTile, SetupDraw, SetupProfile},
     self_play::Trajectory,
     setup::Faction,
     Outcome, Player, Position,
@@ -19,6 +19,10 @@ pub(super) struct Start {
 
 impl Start {
     pub fn sample(seed: u64) -> Self {
+        Self::sample_for(seed, SetupProfile::Base)
+    }
+
+    pub fn sample_for(seed: u64, profile: SetupProfile) -> Self {
         let mut rng = Random(seed);
         let a = Faction::ALL[rng.index(Faction::ALL.len())];
         let admissible: Vec<_> = Faction::ALL
@@ -28,7 +32,7 @@ impl Start {
         let b = admissible[rng.index(admissible.len())];
         Self {
             factions: [a, b],
-            draw: SetupDraw::sample(rng.next_u64()),
+            draw: SetupDraw::sample_for(rng.next_u64(), profile),
             seed: rng.next_u64(),
         }
     }
@@ -64,6 +68,7 @@ impl Start {
             })
             .collect::<Result<Vec<_>, _>>()?;
         let draw = SetupDraw {
+            profile: SetupProfile::Base,
             scoring: Schedule::new(tiles.try_into().unwrap())?,
             cards: r.take()?,
         };
@@ -95,6 +100,9 @@ pub(super) fn pack(
 ) -> Result<Vec<u8>, String> {
     if starts.len() != trajectories.len() || starts.is_empty() {
         return Err("wrong replay game count".into());
+    }
+    if starts.iter().any(|s| s.draw.profile != SetupProfile::Base) {
+        return Err("TMREPLAY only supports base setups".into());
     }
     let mut out = Vec::new();
     out.extend(cycle.to_le_bytes());

@@ -51,7 +51,7 @@ sum counts independent graphs and does not measure whole-system coverage.
 | [Navigation](../../server/rust_engine/formal/Navigation.tla) | Three alternative three-event logs, one possible unresolved event, targets 0–4. Accepted corrections and seeks yield exactly the readable prefix. Rendering is represented by event IDs. | 10 |
 | [PowerContract](../../server/rust_engine/formal/PowerContract.tla) | Twelve tokens. Gain, spend and burn preserve nonnegative balances and the total including sacrificed tokens. | 454 |
 | [ReplayContract](../../server/rust_engine/formal/ReplayContract.tla) | Two players, four plies. Publish only finished games with labels in the actor's perspective. | 242 |
-| [RoundContract](../../server/rust_engine/formal/RoundContract.tla) | Two players, six rounds, five cards and up to two spades per player. Card partition, pass order and income timing. | 1,984 |
+| [RoundContract](../../server/rust_engine/formal/RoundContract.tla) | Two players, six rounds, five cards and up to two spades per player. Card partition, legal exchanges, pass order and income timing. | 1,848 |
 | [SearchContracts](../../server/rust_engine/formal/SearchContracts.tla) | Depth three, two trials, three children. Visit accounting, owner-relative values and pruning of inferior children. | 7,141 |
 | [Seating](../../server/rust_engine/formal/Seating.tla) | Three names and two two-seat tables. An empty table represents a free slot. Membership and the reverse index agree, started tables stay full. | 76 |
 | [SetupContract](../../server/rust_engine/formal/SetupContract.tla) | Two seats, three placement profiles, four sites each and five cards. Unique sites and cards, home terrain and handoff. | 26,819 |

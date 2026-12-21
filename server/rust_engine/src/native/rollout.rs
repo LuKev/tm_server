@@ -28,7 +28,7 @@ impl Policy {
             return Ok((Some(actions[0]), 0));
         }
         let mut steps = 0;
-        let mut choices = ranked(self, position, actions);
+        let mut choices = ranked(self, position, actions)?;
         let mut best = choices.next().ok_or("nonterminal without choices")?;
         if width == 1 {
             return Ok((Some(best), 0));
@@ -46,7 +46,7 @@ impl Policy {
                 if let Some(outcome) = game.outcome(owner) {
                     return Ok(outcome);
                 }
-                next = ranked(self, &game, game.legal_actions())
+                next = ranked(self, &game, game.legal_actions())?
                     .next()
                     .ok_or("rollout has no legal continuation")?;
             }
@@ -68,13 +68,18 @@ impl Policy {
 }
 
 // Canonical ties make the continuation independent of move generation order.
-fn ranked(policy: &Policy, pos: &NativePosition, actions: Vec<Move>) -> impl Iterator<Item = Move> {
+fn ranked(
+    policy: &Policy,
+    pos: &NativePosition,
+    actions: Vec<Move>,
+) -> Result<impl Iterator<Item = Move>, String> {
     let mut candidates: Vec<_> = policy
-        .logits(pos, &actions)
+        .evaluate(pos, &actions, true)?
+        .logits
         .into_iter()
         .zip(actions)
         .collect();
     candidates
         .sort_unstable_by(|(x, a), (y, b)| y.total_cmp(x).then_with(|| a.bytes().cmp(&b.bytes())));
-    candidates.into_iter().map(|(_, a)| a)
+    Ok(candidates.into_iter().map(|(_, a)| a))
 }

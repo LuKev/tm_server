@@ -19,9 +19,11 @@ EndTurn == /\ phase = "action"
            /\ owner' = IF first = 0 THEN Other(owner) ELSE owner
            /\ UNCHANGED <<round, held, phase, first, debt, income>>
 
+PassOptions == IF round = 6 THEN {0} ELSE Available
+
 Pass(card) ==
     /\ phase = "action"
-    /\ card \in Available \union {held[owner]} \union (IF round = 6 THEN {0} ELSE {})
+    /\ card \in PassOptions
     /\ held' = IF card = 0 THEN held ELSE [held EXCEPT ![owner] = card]
     /\ IF first = 0
        THEN /\ first' = owner /\ owner' = Other(owner)
@@ -48,6 +50,11 @@ Next == EndTurn \/ (\E c \in 0..5: Pass(c)) \/ (\E n \in 1..2: Discard(n))
 Spec == Init /\ [][Next]_vars
 
 CardPartition == /\ held \in [Seats -> Cards] /\ Cardinality(Available) = 3
+LegalExchange == phase = "action" =>
+                 IF round = 6 THEN PassOptions = {0}
+                 ELSE /\ Cardinality(PassOptions) = 3
+                      /\ PassOptions \subseteq Cards
+                      /\ \A p \in Seats : held[p] \notin PassOptions
 PassOrder == /\ owner \in Seats /\ first \in 0..2
              /\ first # 0 => owner = Other(first)
              /\ phase = "spades" => first = 0

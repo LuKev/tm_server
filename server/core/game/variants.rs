@@ -559,9 +559,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     continue;
                 }
                 for new in 0..12 {
-                    let taken = self.favors.iter().filter(|f| f[new]).count()
-                        + usize::from(state.duplicates[new]);
-                    if old != new && taken < if new < 4 { 1 } else { 3 } {
+                    if old != new && self.favor_stock(new) > 0 {
                         add("swapFavor", old as u8, new as u8, None);
                     }
                 }

@@ -48,7 +48,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
     // Construction tests each land hex and then several transforms on it.
     // Flood from all owned land structures together, once per decision.
     // Only river hexes count against shipping; direct links stay independent.
-    fn construction_reach(&self, seat: P) -> impl Fn(Hex) -> bool + '_ {
+    pub(super) fn construction_reach(&self, seat: P) -> impl Fn(Hex) -> bool + '_ {
         let limit = self.shipping_range(seat, true);
         let mut banks = HashSet::new();
         if limit > 0 {
@@ -463,7 +463,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             (Faction::Goblins, Building::Temple | Building::Sanctuary) => {
                 self.variants[i].tokens += 1
             }
-            (Faction::Conspirators, Building::Stronghold) => self.obligations.favor = 1,
+            (Faction::Conspirators, Building::Stronghold) => self.grant_favors(seat, 1),
             (Faction::ChildrenOfTheWyrm, Building::Stronghold) => {
                 let power = &mut self.rounds.wallet_mut(seat).resources.power;
                 power.one += 12u32.saturating_sub(power.total() as u32);
@@ -483,11 +483,14 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     + 3 * i32::from(self.favors(seat)[9])
             }
             Building::Temple | Building::Sanctuary => {
-                self.obligations.favor = if faction == Faction::ChaosMagicians {
-                    2
-                } else {
-                    1
-                };
+                self.grant_favors(
+                    seat,
+                    if faction == Faction::ChaosMagicians {
+                        2
+                    } else {
+                        1
+                    },
+                );
                 if building == Building::Sanctuary {
                     self.rounds
                         .action_points(seat, ScoringAction::StrongholdOrSanctuary)
@@ -503,7 +506,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     Faction::Cultists => {
                         self.add_points(seat, 7)?;
                     }
-                    Faction::Auren => self.obligations.favor = 1,
+                    Faction::Auren => self.grant_favors(seat, 1),
                     Faction::Mermaids => self.development[seat.index()]
                         .free_shipping(self.rounds.wallet_mut(seat))?,
                     Faction::Darklings => self.obligations.ordination = true,
@@ -536,9 +539,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 }
             }
         }
-        if !matches!(building, Building::Temple | Building::Sanctuary) {
-            self.refresh_towns(seat);
-        }
+        self.refresh_towns(seat);
         Ok(())
     }
 }
@@ -583,6 +584,11 @@ mod tests {
                         g.construction_choices_in(p, reachable),
                         g.construction_choices_in(p, |h| g.reachable(p, h, true))
                     );
+                    for free in [1, 2] {
+                        for (first, second, build) in g.spade_placements(p, free) {
+                            assert!(g.spade_plan(p, free, first, second, build).is_some());
+                        }
+                    }
                     let track = &mut g.development[p.index()];
                     if track.advance(DevelopmentTrack::Shipping).is_none() {
                         break;

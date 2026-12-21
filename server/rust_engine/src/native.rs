@@ -1,6 +1,7 @@
 //! Rust-only self-play, learner, and checkpoint/arena entrypoints.
 
 mod artifact;
+mod payments;
 mod eval;
 pub mod reinforce;
 mod replay;
@@ -8,7 +9,10 @@ mod rollout;
 mod run;
 pub mod transfer;
 
-pub use eval::{arena, probe, ArenaAgent, ArenaMode, ArenaResult, Probe};
+pub use eval::{
+    arena, arena_with_profile, probe, ArenaAgent, ArenaMode, ArenaResult, Opening, Probe,
+};
+pub use payments::PlanSession;
 pub use run::{runtime_id, verify, Cycle, Run, RunConfig, Verification};
 
 use crate::{
@@ -51,14 +55,9 @@ impl Evaluator<NativePosition> for Model<'_> {
                     logits[index] = 1.;
                     Ok(Evaluation { logits, value: 0. })
                 }
-                Model::Actor(policy, zero) => Ok(Evaluation {
-                    logits: policy.logits(request.position, request.actions),
-                    value: if zero {
-                        0.
-                    } else {
-                        policy.value(request.position)?
-                    },
-                }),
+                Model::Actor(policy, zero) => {
+                    policy.evaluate(request.position, request.actions, zero)
+                }
                 Model::Network(net, zero_value) => {
                     let mut e = predict(net, request.position, request.actions)?;
                     if zero_value {

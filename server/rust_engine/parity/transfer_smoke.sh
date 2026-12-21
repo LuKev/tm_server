@@ -33,7 +33,8 @@ grep -q '"training_games":\[[0-3], [0-3], [0-3]\],"validation_games":\[[0-3]\]' 
 grep -Eq '"learning_rate":0\.0001,"updates":([1-9][0-9]*).*"learning_rate":0\.003,"updates":\1,' <<<"$fit"
 weight_id=$(checkpoint_sha "$root/fit/lr-0.003.native")
 [[ "$weight_id" != "$(checkpoint_sha "$root/fit/lr-0.0001.native")" ]]
-"$native" arena "$root/fit/lr-0.003.native" "$parent" --seed 38 --pairs 1 --simulations 2 | grep -q "candidate=$weight_id baseline=$id .*natural_games=2"
+arena=$("$native" arena "$root/fit/lr-0.003.native" "$parent" --seed 38 --pairs 1 --simulations 2)
+grep -q "candidate=$weight_id baseline=$id .*natural_games=2" <<<"$arena"
 if "$transfer" fit "$parent" "$id" 317 318 1 2 2 0.003 "$root/fit" 220 "$(sha "$a")" "$root/a.native" 220 "$(sha "$a")" "$root/a.native"; then
     echo 'duplicated replay shard was accepted' >&2
     exit 1

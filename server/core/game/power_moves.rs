@@ -5,7 +5,6 @@ use crate::{
     resources::Cost,
     setup::Faction,
 };
-use std::collections::HashSet;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
@@ -132,16 +131,11 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         {
             return false;
         }
-        let land = self
-            .terrain
-            .iter()
-            .filter_map(|(&h, &t)| (t != 7).then_some(h))
-            .collect::<HashSet<_>>();
         Board {
             river: &self.river,
             bridges: &self.bridge_edges(),
         }
-        .can_bridge(a, b, &land)
+        .can_bridge_on(a, b, |h| self.terrain.get(&h).is_some_and(|&t| t != 7))
     }
 
     pub(super) fn power_choices(&self, seat: P) -> Vec<PowerMove> {
@@ -236,12 +230,11 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         actions
     }
 
-    fn target(&self, seat: P, t: SpadeTarget) -> Option<(u8, Cost)> {
+    fn target(&self, seat: P, t: SpadeTarget, reach: bool) -> Option<(u8, Cost)> {
         let before = *self.terrain.get(&t.at)?;
         if before == 7 || self.structures.contains_key(&t.at) {
             return None;
         }
-        let reach = self.reachable(seat, t.at, true);
         let cost = match (reach, t.skip) {
             (false, true) => self.skip_cost(seat, t.at)?,
             (true, false) => Cost::default(),
@@ -259,10 +252,24 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         second: Option<SpadeTarget>,
         build: bool,
     ) -> Option<SpadePlan> {
+        self.spade_plan_in(seat, free, first, second, build, |at| {
+            self.reachable(seat, at, true)
+        })
+    }
+
+    fn spade_plan_in(
+        &self,
+        seat: P,
+        free: u8,
+        first: SpadeTarget,
+        second: Option<SpadeTarget>,
+        build: bool,
+        reachable: impl Fn(Hex) -> bool,
+    ) -> Option<SpadePlan> {
         if self.converts_spades(seat) {
             return None;
         }
-        let (n, skip) = self.target(seat, first)?;
+        let (n, skip) = self.target(seat, first, reachable(first.at))?;
         let faction = self.factions[seat.index()];
         let home = self.home(seat);
         if n > free
@@ -284,7 +291,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             {
                 return None;
             }
-            let (needed, skip) = self.target(seat, second)?;
+            let (needed, skip) = self.target(seat, second, reachable(second.at))?;
             if needed != 1 {
                 return None;
             }
@@ -326,12 +333,15 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         if self.converts_spades(seat) {
             return vec![];
         }
+        // Both spades use the position before either transformation.
+        // The single-action path still validates each target independently.
+        let reachable = self.construction_reach(seat);
         let mut targets = Vec::new();
         for (&at, &before) in &self.terrain {
             if before == 7 || self.structures.contains_key(&at) {
                 continue;
             }
-            let skip = !self.reachable(seat, at, true);
+            let skip = !reachable(at);
             if skip && self.skip_cost(seat, at).is_none() {
                 continue;
             }
@@ -349,14 +359,17 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 if build && first.terrain != home {
                     continue;
                 }
-                if self.spade_plan(seat, free, first, None, build).is_some() {
+                if self
+                    .spade_plan_in(seat, free, first, None, build, &reachable)
+                    .is_some()
+                {
                     out.push((first, None, build));
                 }
                 if free == 2 && n == 1 && first.terrain == home {
                     for &(second, n) in &targets {
                         if n == 1
                             && self
-                                .spade_plan(seat, free, first, Some(second), build)
+                                .spade_plan_in(seat, free, first, Some(second), build, &reachable)
                                 .is_some()
                         {
                             out.push((first, Some(second), build));

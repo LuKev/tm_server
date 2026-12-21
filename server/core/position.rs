@@ -7,9 +7,10 @@ use crate::game::{
 };
 use crate::leech::Response;
 use crate::resources::Conversion;
-use crate::rounds::{Schedule, SetupDraw};
+use crate::rounds::{Schedule, SetupDraw, SetupProfile};
 use crate::setup::{self, Faction, Setup};
 use crate::{Outcome, Player, Position};
+use std::sync::OnceLock;
 
 pub const NATIVE_STATE_VERSION: u8 = 1;
 pub const NATIVE_ACTION_VERSION: u8 = 1;
@@ -177,7 +178,7 @@ impl Move {
         let special = |a| Self::Play(Action::Special(a));
         let m = match tag {
             0 => Self::Setup(setup::Action::Dwelling(h(5))),
-            1 if a < 9 => Self::Setup(setup::Action::BonusCard(a)),
+            1 if a < 10 => Self::Setup(setup::Action::BonusCard(a)),
             2 => econ(Burn(amount())),
             3 => econ(Convert(
                 [
@@ -199,7 +200,7 @@ impl Move {
                     .copied()?,
             )),
             5 => econ(FinishTurn),
-            6 if a < 9 || a == 255 => econ(Pass((a < 9).then_some(a))),
+            6 if a < 10 || a == 255 => econ(Pass((a < 10).then_some(a))),
             7 => econ(DiscardCultSpades(a)),
             8 => construction(Transform {
                 at: h(5),
@@ -222,7 +223,9 @@ impl Move {
             13 => reward(Cultists(track(a)?)),
             14 => reward(Town {
                 at: h(5),
-                tile: TownTile::ALL.into_iter().find(|&tile| tile as u8 == a)?,
+                tile: TownTile::PLAYABLE
+                    .into_iter()
+                    .find(|&tile| tile as u8 == a)?,
             }),
             15 => reward(TownCultTop(a)),
             16 => reward(HalflingSpade {
@@ -318,8 +321,9 @@ pub enum Stage {
 #[derive(Clone)]
 pub struct NativePosition {
     stage: Stage,
+    pub(crate) profile: SetupProfile,
     schedule: Schedule,
-    key: [u8; 16],
+    key: OnceLock<[u8; 16]>,
 }
 
 impl NativePosition {
@@ -328,13 +332,23 @@ impl NativePosition {
     }
 
     pub fn new(factions: [Faction; 2], draw: SetupDraw) -> Result<Self, &'static str> {
-        let mut pos = Self {
-            stage: Stage::Setup(Setup::new(factions, draw.cards)?),
+        Self::with_starting_points(factions, draw, [20; 2])
+    }
+
+    pub fn with_starting_points(
+        factions: [Faction; 2],
+        draw: SetupDraw,
+        points: [u8; 2],
+    ) -> Result<Self, &'static str> {
+        if points.iter().any(|&p| p > 40) {
+            return Err("invalid starting VP");
+        }
+        Ok(Self {
+            stage: Stage::Setup(Setup::new_for(factions, draw.cards, draw.profile, points)?),
+            profile: draw.profile,
             schedule: draw.scoring,
-            key: [0; 16],
-        };
-        pos.refresh_key();
-        Ok(pos)
+            key: OnceLock::new(),
+        })
     }
 
     pub fn stage(&self) -> &Stage {
@@ -346,11 +360,18 @@ impl NativePosition {
 
     pub fn canonical_state(&self) -> Vec<u8> {
         let mut out = vec![NATIVE_STATE_VERSION];
+        // Keep legacy keys byte-identical. Promo towns apply even without card 9.
+        if self.profile == SetupProfile::Competitive {
+            out.push(255);
+        }
         out.extend(self.schedule.tiles().map(|t| t as u8));
         match &self.stage {
             Stage::Setup(setup) => {
                 out.push(0);
                 setup.encode_state(&mut out);
+                if setup.starting_points() != [20; 2] {
+                    out.extend(setup.starting_points());
+                }
             }
             Stage::Play(game) => {
                 out.push(1);
@@ -360,16 +381,15 @@ impl NativePosition {
         out
     }
 
-    fn refresh_key(&mut self) {
+    fn compute_key(&self) -> [u8; 16] {
         // Portable FNV-1a-128 lookup key; artifact provenance is not based on
         // this non-cryptographic search key.
-        self.key = self
-            .canonical_state()
+        self.canonical_state()
             .into_iter()
             .fold(0x6c62272e07bb014262b821756295c58du128, |h, b| {
                 (h ^ u128::from(b)).wrapping_mul(0x1000000000000000000013b)
             })
-            .to_le_bytes();
+            .to_le_bytes()
     }
 }
 
@@ -384,7 +404,7 @@ impl Position for NativePosition {
     }
 
     fn key(&self) -> [u8; 16] {
-        self.key
+        *self.key.get_or_init(|| self.compute_key())
     }
 
     fn legal_actions(&self) -> Vec<Move> {
@@ -399,6 +419,8 @@ impl Position for NativePosition {
     }
 
     fn apply(&mut self, action: &Move) -> Result<(), String> {
+        // Direct self-play needs only the terminal key; search may ask at every node.
+        self.key.take();
         let owner = self.decision_owner();
         match (&mut self.stage, *action) {
             (Stage::Setup(setup), Move::Setup(action)) => {
@@ -407,13 +429,14 @@ impl Position for NativePosition {
                 if next.owner().is_some() {
                     *setup = next;
                 } else {
-                    self.stage = Stage::Play(Box::new(Game::from_setup(&next, self.schedule)?));
+                    let mut game = Game::from_setup(&next, self.schedule)?;
+                    game.enable_promo_towns(self.profile == SetupProfile::Competitive);
+                    self.stage = Stage::Play(Box::new(game));
                 }
             }
             (Stage::Play(game), Move::Play(action)) => game.apply(owner, action)?,
             _ => return Err("move is outside active game stage".into()),
         }
-        self.refresh_key();
         Ok(())
     }
 
@@ -431,4 +454,161 @@ impl Position for NativePosition {
             std::cmp::Ordering::Equal => Some(Outcome::Draw),
         }
     }
+}
+
+#[test]
+fn passing_exchanges_only_available_cards_and_never_collects_final_round_coins() {
+    use EconomicAction::Pass;
+    let pass = |card| Move::Play(Action::Economic(Pass(card)));
+    for profile in [SetupProfile::Base, SetupProfile::Competitive] {
+        let mut draw = SetupDraw::sample_for(44, profile);
+        draw.cards = [0, 1, 2, 3, 4];
+        let mut pos = NativePosition::new([Faction::Mermaids, Faction::Giants], draw).unwrap();
+        while matches!(pos.stage(), Stage::Setup(_)) {
+            let action = match pos.legal_actions()[0] {
+                Move::Setup(setup::Action::BonusCard(_)) => {
+                    Move::Setup(setup::Action::BonusCard(pos.decision_owner().index() as u8))
+                }
+                a => a,
+            };
+            pos.apply(&action).unwrap();
+        }
+        for round in 1..=6 {
+            for seat in [Player::First, Player::Second] {
+                assert_eq!(pos.decision_owner(), seat);
+                let Stage::Play(game) = pos.stage() else {
+                    unreachable!()
+                };
+                let before = game.wallet(seat);
+                let mut expected = if round == 6 {
+                    assert_eq!(game.rounds().available()[&4], 6);
+                    vec![None]
+                } else {
+                    let held = [
+                        game.rounds().card(seat).id(),
+                        game.rounds().card(seat.other()).id(),
+                    ];
+                    (0..5).filter(|id| !held.contains(id)).map(Some).collect()
+                };
+                let mut actual: Vec<_> = pos
+                    .legal_actions()
+                    .into_iter()
+                    .filter_map(|a| match a {
+                        Move::Play(Action::Economic(Pass(c))) => Some(c),
+                        _ => None,
+                    })
+                    .collect();
+                actual.sort();
+                expected.sort();
+                assert_eq!(actual, expected);
+                for choice in std::iter::once(None).chain((0..5).map(Some)) {
+                    if !expected.contains(&choice) {
+                        let state = pos.canonical_state();
+                        assert!(pos.apply(&pass(choice)).is_err());
+                        assert_eq!(pos.canonical_state(), state);
+                    }
+                }
+                let card = (round < 6).then_some(seat.index() as u8 + 2 * (round % 2));
+                pos.apply(&pass(card)).unwrap();
+                if round == 6 {
+                    let Stage::Play(game) = pos.stage() else {
+                        unreachable!()
+                    };
+                    let after = game.wallet(seat);
+                    assert_eq!(after.resources, before.resources);
+                    // The first player still scores the two dwellings on card 2.
+                    assert_eq!(
+                        after.points - before.points,
+                        if seat == Player::First { 2 } else { 0 }
+                    );
+                }
+            }
+        }
+        assert!(pos.outcome(Player::First).is_some());
+    }
+}
+
+#[test]
+fn competitive_shipping_card_is_drawn_not_forced_and_scores_on_pass() {
+    let mut seen = [false; 10];
+    let mut omitted = false;
+    for seed in 0..1024 {
+        let base = SetupDraw::sample(seed);
+        let draw = SetupDraw::sample_for(seed, SetupProfile::Competitive);
+        assert_eq!(base.scoring, draw.scoring);
+        assert!(!base.cards.contains(&9));
+        omitted |= !draw.cards.contains(&9);
+        for (i, &id) in draw.cards.iter().enumerate() {
+            assert!(!draw.cards[..i].contains(&id));
+            seen[id as usize] = true;
+        }
+    }
+    assert!(omitted && seen.into_iter().all(|v| v));
+
+    let mut draw = SetupDraw::sample_for(44, SetupProfile::Competitive);
+    draw.cards = [0, 1, 2, 3, 9];
+    let factions = [Faction::Mermaids, Faction::Giants];
+    let mut p = NativePosition::new(factions, draw).unwrap();
+    draw.profile = SetupProfile::Base;
+    assert!(NativePosition::new(factions, draw).is_err());
+    let inputs = |pos: &NativePosition| crate::features::encode(pos, &[]).unwrap().global;
+    let x = inputs(&p);
+    assert_eq!((x[17], x[272], x[273]), (1., 1., 0.));
+    assert_eq!(x[96..110].iter().sum::<f32>(), 1.);
+    while matches!(p.stage(), Stage::Setup(_)) {
+        let action = match p.legal_actions()[0] {
+            Move::Setup(setup::Action::BonusCard(_)) => Move::Setup(setup::Action::BonusCard(
+                if p.decision_owner() == Player::First {
+                    9
+                } else {
+                    1
+                },
+            )),
+            a => a,
+        };
+        assert_eq!(Move::from_bytes(action.bytes()), Some(action));
+        p.apply(&action).unwrap();
+    }
+    let x = inputs(&p);
+    assert_eq!((x[272], x[96 + 77], x[96 + 39]), (0., 1., 0.));
+    let points = |pos: &NativePosition| match pos.stage() {
+        Stage::Play(g) => g.wallet(Player::First).points,
+        _ => unreachable!(),
+    };
+    let before = points(&p);
+    p.apply(&Move::Play(Action::Economic(EconomicAction::Pass(Some(0)))))
+        .unwrap();
+    assert_eq!(points(&p) - before, 3);
+    assert_eq!(inputs(&p)[272], 1.);
+    let take = Move::Play(Action::Economic(EconomicAction::Pass(Some(9))));
+    assert_eq!(Move::from_bytes(take.bytes()), Some(take));
+    p.apply(&take).unwrap();
+}
+
+#[test]
+fn position_keys_follow_clones_and_transitions() {
+    let mut p = NativePosition::sample([Faction::Giants, Faction::Swarmlings], 44).unwrap();
+    let mut rng = crate::random::Random(44);
+    let setup_action = p.legal_actions()[0];
+    let mut checked_rejection = false;
+    for _ in 0..1024 {
+        let previous = p.key();
+        assert_eq!(previous, p.compute_key());
+        if p.outcome(Player::First).is_some() {
+            assert!(checked_rejection);
+            return;
+        }
+        if !checked_rejection && matches!(p.stage(), Stage::Play(_)) {
+            assert!(p.apply(&setup_action).is_err());
+            assert_eq!(p.key(), previous);
+            checked_rejection = true;
+        }
+        let parent = p.clone();
+        let moves = p.legal_actions();
+        p.apply(&moves[rng.index(moves.len())]).unwrap();
+        assert_eq!(parent.key(), previous);
+        assert_eq!(p.key(), p.compute_key());
+        assert_ne!(previous, p.key());
+    }
+    panic!("game did not reach a terminal state");
 }

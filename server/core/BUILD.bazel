@@ -12,3 +12,14 @@ rust_test(
     crate = ":tm_core",
     compile_data = ["auctions.txt"],
 )
+
+# Captured Go traces include illegal passes. Never link this into gameplay.
+rust_library(
+    name = "archive_core",
+    testonly = True,
+    srcs = glob(["**/*.rs"]),
+    crate_root = "lib.rs",
+    crate_features = ["archive_passes"],
+    edition = "2021",
+    visibility = ["//rust_engine:__pkg__"],
+)

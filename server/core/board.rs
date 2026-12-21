@@ -68,11 +68,15 @@ impl Board<'_> {
     }
 
     pub fn can_bridge(&self, a: Hex, b: Hex, land: &HashSet<Hex>) -> bool {
+        self.can_bridge_on(a, b, |h| land.contains(&h))
+    }
+
+    pub(crate) fn can_bridge_on(&self, a: Hex, b: Hex, land: impl Fn(Hex) -> bool) -> bool {
         // The legal diagonal offsets have two common edge neighbors.
         // Straight distance-two offsets have one. Both midpoints must be river.
         a.distance(b) == 2
-            && land.contains(&a)
-            && land.contains(&b)
+            && land(a)
+            && land(b)
             && !self.river.contains(&a)
             && !self.river.contains(&b)
             && !self.has_bridge(a, b)

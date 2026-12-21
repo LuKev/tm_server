@@ -1,8 +1,8 @@
 //! CPU reference inference for the existing masked hex-CNN architecture.
 
 use crate::search::Evaluation;
-#[cfg(target_os = "macos")]
-mod accelerate;
+#[cfg(any(target_os = "macos", all(target_os = "linux", feature = "openblas")))]
+pub(crate) mod accelerate;
 mod learn;
 pub use learn::{BatchLoss, Optimizer, TrainingRow};
 

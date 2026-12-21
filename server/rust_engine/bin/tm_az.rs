@@ -1,4 +1,7 @@
-use engine::native::{arena, probe, runtime_id, verify, ArenaAgent, ArenaMode, Run, RunConfig};
+use engine::native::{
+    arena_with_profile, probe, runtime_id, verify, ArenaAgent, ArenaMode, Run, RunConfig,
+};
+use engine::rounds::SetupProfile;
 use std::{collections::BTreeMap, env, path::Path, process::ExitCode, str::FromStr};
 
 const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, base map, 1v1)
@@ -8,11 +11,20 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
   run DIR --cycles N                 total cycle target; safe to repeat after interruption
   verify DIR                         validate natural replay and checkpoint lineage
   reinforce OUT [--parent PATH] --seed N --games N --updates N --learning-rate F
-                [--recipe linear|baseline|local|inventory]
+                [--recipe linear|baseline|local|inventory|faction|dense|entropy|slow|board|guided|paired|spatial|ranked|ppo|links|competitive|tempered|barrier|episodic|margin]
+                tempered uses competitive rules and temperature 1.5 in self-play only.
+                barrier replaces competitive entropy with a uniform log barrier.
+                episodic perturbs competitive move-class biases per seat per self-play game.
+                margin weights competitive pairs by the difference in final VP margins.
+                Dense actors (including margin and guided) sample complete payment plans.
+                Their TMPGT002 tapes index plans, not individual native moves.
+  branch OUT --source PATH --recipe board|guided|paired|spatial|ranked|ppo|links|competitive|tempered|barrier|episodic|margin --learning-rate F
+  expand-board OUT --source PATH     extend a trained entropy checkpoint with board inputs
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint
   export OUT --source PATH [--average PATH] [--temperature F]   play-only actor
   arena CANDIDATE BASELINE --seed N --pairs N --simulations N [--max-plies N]
-        [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N]
+        [--profile base|competitive] (competitive if either actor was trained with that recipe)
+        [--candidate-mode MODE] [--baseline-mode MODE] [--baseline-simulations N] [--openings true]
         MODE is search, zero-value, policy, actor, actor-zero, rollout:N or uniform; use '-' for uniform weights.
         rollout:N compares up to N actor moves by terminal play (0 PUCT simulations).
         actor uses a REINFORCE checkpoint (learned value if present; 0 sims = raw policy).
@@ -83,6 +95,39 @@ fn execute(args: &[String]) -> Result<(), String> {
     let path = Path::new(direct);
     let stop = || false; // Process interruption leaves only committed stage files visible.
     match command.as_str() {
+        "branch" => {
+            use engine::native::reinforce::{branch, Recipe};
+            let mut f = Flags::new(rest)?;
+            let source: String = f.get("--source", None)?;
+            let recipe = match f.get::<String>("--recipe", None)?.as_str() {
+                "board" => Recipe::Board,
+                "guided" => Recipe::Guided,
+                "paired" => Recipe::Paired,
+                "spatial" => Recipe::Spatial,
+                "ranked" => Recipe::Ranked,
+                "ppo" => Recipe::Ppo,
+                "links" => Recipe::Links,
+                "competitive" => Recipe::Competitive,
+                "tempered" => Recipe::Tempered,
+                "barrier" => Recipe::Barrier,
+                "episodic" => Recipe::Episodic,
+                "margin" => Recipe::Margin,
+                _ => return Err("invalid board branch".into()),
+            };
+            let rate = f.get("--learning-rate", None)?;
+            f.done()?;
+            println!(
+                "branch={}",
+                hex(branch(path, Path::new(&source), recipe, rate)?)
+            );
+        }
+        "expand-board" => {
+            let mut f = Flags::new(rest)?;
+            let source: String = f.get("--source", None)?;
+            f.done()?;
+            let id = engine::native::reinforce::expand_board(path, Path::new(&source))?;
+            println!("board={}", hex(id));
+        }
         "export" => {
             let mut f = Flags::new(rest)?;
             let source: String = f.get("--source", None)?;
@@ -110,6 +155,22 @@ fn execute(args: &[String]) -> Result<(), String> {
                 Some("baseline") => Recipe::Baseline,
                 Some("local") => Recipe::Local,
                 Some("inventory") => Recipe::Inventory,
+                Some("faction") => Recipe::Faction,
+                Some("dense") => Recipe::Dense,
+                Some("entropy") => Recipe::Entropy,
+                Some("slow") => Recipe::SlowDense,
+                Some("board") => Recipe::Board,
+                Some("guided") => Recipe::Guided,
+                Some("paired") => Recipe::Paired,
+                Some("spatial") => Recipe::Spatial,
+                Some("ranked") => Recipe::Ranked,
+                Some("ppo") => Recipe::Ppo,
+                Some("links") => Recipe::Links,
+                Some("competitive") => Recipe::Competitive,
+                Some("tempered") => Recipe::Tempered,
+                Some("barrier") => Recipe::Barrier,
+                Some("episodic") => Recipe::Episodic,
+                Some("margin") => Recipe::Margin,
                 _ => return Err("unknown self-play recipe".into()),
             };
             f.done()?;
@@ -133,6 +194,18 @@ fn execute(args: &[String]) -> Result<(), String> {
                 stats.decisions,
                 stats.draws
             );
+            if recipe == Recipe::Guided || recipe.is_paired() {
+                println!(
+                    "searches={} changes={} margin_ties={}",
+                    stats.searches, stats.changes, stats.margin_ties
+                );
+            }
+            if recipe == Recipe::Ppo {
+                println!(
+                    "replayed={} clipped={} replay_kl_sum={}",
+                    stats.replayed, stats.clipped, stats.replay_kl
+                );
+            }
         }
         "init" => {
             let mut f = Flags::new(rest)?;
@@ -198,8 +271,15 @@ fn execute(args: &[String]) -> Result<(), String> {
                 default_sims(baseline_mode).or(Some(sims)),
             )?;
             let limit = f.get("--max-plies", Some(1024))?;
+            let openings: bool = f.get("--openings", Some(false))?;
+            let profile = match f.0.remove("--profile").as_deref() {
+                None => None,
+                Some("base") => Some(SetupProfile::Base),
+                Some("competitive") => Some(SetupProfile::Competitive),
+                _ => return Err("unknown arena profile".into()),
+            };
             f.done()?;
-            let a = arena(
+            let a = arena_with_profile(
                 [
                     ArenaAgent {
                         checkpoint: (direct != "-").then_some(path),
@@ -215,9 +295,14 @@ fn execute(args: &[String]) -> Result<(), String> {
                 seed,
                 pairs,
                 limit,
+                profile,
                 &stop,
             )?;
-            println!("runtime={} candidate={} baseline={} seed={seed} simulations={sims} baseline_simulations={baseline_sims} candidate_mode={candidate_mode:?} baseline_mode={baseline_mode:?} pairs={pairs} natural_games={} decisions={} candidate_visits={} baseline_visits={}", hex(runtime_id()?), hex(a.candidate), hex(a.baseline), a.pairs.len()*2, a.decisions,a.visits[0],a.visits[1]);
+            let profile = match a.profile {
+                SetupProfile::Base => "",
+                SetupProfile::Competitive => " profile=competitive",
+            };
+            println!("runtime={} candidate={} baseline={} seed={seed} simulations={sims} baseline_simulations={baseline_sims} candidate_mode={candidate_mode:?} baseline_mode={baseline_mode:?} pairs={pairs} natural_games={} decisions={} candidate_visits={} baseline_visits={}{profile}", hex(runtime_id()?), hex(a.candidate), hex(a.baseline), a.pairs.len()*2, a.decisions,a.visits[0],a.visits[1]);
             if [candidate_mode, baseline_mode]
                 .iter()
                 .any(|m| matches!(m, ArenaMode::Rollout(_)))
@@ -229,12 +314,35 @@ fn execute(args: &[String]) -> Result<(), String> {
             }
             let mut counts = [0; 3];
             for (i, (pair, vp)) in a.pairs.iter().zip(&a.points).enumerate() {
-                println!(
+                print!(
                     "pair={} candidate_first={:?} candidate_second={:?} candidate_first_vp={}:{} candidate_second_vp={}:{}",
                     i + 1,
                     pair[0],
                     pair[1], vp[0][0],vp[0][1],vp[1][0],vp[1][1],
                 );
+                if a.profile == SetupProfile::Competitive {
+                    print!(" shipping_card_drawn={}", a.bonus_cards[i].contains(&9));
+                }
+                if openings {
+                    for (seat, label) in ["first", "second"].into_iter().enumerate() {
+                        print!(" {label}_faction={:?}", a.openings[i][0][seat].faction);
+                        for (agent, game) in [("candidate", seat), ("baseline", 1 - seat)] {
+                            let o = a.openings[i][game][seat];
+                            let key = format!("{agent}_{label}");
+                            print!(" {key}_temples_r2={} {key}_stronghold_round={} {key}_stronghold_legal_r2={} {key}_temple_over_stronghold_r2={}",
+                                o.early_temples, o.stronghold_round.unwrap_or(0),
+                                o.early_stronghold_legal, o.temple_over_stronghold);
+                            print!(" {key}_towns={} {key}_river_towns={} {key}_river_town_available={}",
+                                o.towns, o.river_towns, o.river_town_available);
+                            if a.profile == SetupProfile::Competitive {
+                                for tile in engine::game::TownTile::PLAYABLE {
+                                    print!(" {key}_town_{tile:?}={}", o.town_tiles[tile as usize]);
+                                }
+                            }
+                        }
+                    }
+                }
+                println!();
                 for outcome in pair {
                     counts[(*outcome as i8 + 1) as usize] += 1;
                 }

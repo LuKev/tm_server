@@ -376,6 +376,7 @@ fn score_fixture(mut fields: std::str::SplitWhitespace<'_>) -> Result<(), String
 }
 
 fn setup_fixture(mut fields: std::str::SplitWhitespace<'_>) -> Result<(), String> {
+    use archive_core::{self as engine, Player};
     use engine::board::Hex;
     use engine::setup::{Action, Faction, Setup};
     let factions = std::array::from_fn(|_| {
@@ -444,8 +445,8 @@ fn setup_fixture(mut fields: std::str::SplitWhitespace<'_>) -> Result<(), String
 
 fn read_schedule(
     fields: &mut std::str::SplitWhitespace<'_>,
-) -> Result<engine::rounds::Schedule, &'static str> {
-    use engine::rounds::{Schedule, ScoringTile};
+) -> Result<archive_core::rounds::Schedule, &'static str> {
+    use archive_core::rounds::{Schedule, ScoringTile};
     Schedule::new(std::array::from_fn(|_| {
         let id: u8 = number(fields);
         ScoringTile::ALL
@@ -457,8 +458,9 @@ fn read_schedule(
 
 fn game_fixture(
     mut fields: std::str::SplitWhitespace<'_>,
-    setup: &engine::setup::Setup,
+    setup: &archive_core::setup::Setup,
 ) -> Result<(), String> {
+    use archive_core::{self as engine, Player};
     use engine::economy::DevelopmentTrack::{Digging, Shipping};
     use engine::game::{Action, ConstructionAction::*, EconomicAction::*, Game, RewardAction::*};
     use engine::game::{PowerMove, SpecialMove};
@@ -683,8 +685,9 @@ fn game_fixture(
 }
 fn rounds_fixture(
     mut fields: std::str::SplitWhitespace<'_>,
-    setup: &engine::setup::Setup,
+    setup: &archive_core::setup::Setup,
 ) -> Result<(), String> {
+    use archive_core::{self as engine, Player};
     use engine::cult::Cults;
     use engine::economy::Buildings;
     use engine::rounds::{IncomeContext, Phase, Rounds};

@@ -4,6 +4,7 @@ use crate::board::{base_terrain, Hex};
 use crate::economy::{round_income, BonusCard, Buildings};
 use crate::power::Power;
 use crate::resources::Resources;
+use crate::rounds::SetupProfile;
 use crate::Player;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -287,10 +288,21 @@ impl From<Player> for usize {
 
 impl Setup {
     pub fn new(factions: [Faction; 2], cards: [u8; 5]) -> Result<Self, &'static str> {
-        if cards.iter().any(|&c| c >= 9) || factions.iter().any(|f| !Faction::ALL.contains(f)) {
-            return Err("outside base profile");
+        Self::new_for(factions, cards, SetupProfile::Base, [20; 2])
+    }
+
+    pub(crate) fn new_for(
+        factions: [Faction; 2],
+        cards: [u8; 5],
+        profile: SetupProfile,
+        points: [u8; 2],
+    ) -> Result<Self, &'static str> {
+        if cards.iter().any(|&c| usize::from(c) >= profile.deck_size())
+            || factions.iter().any(|f| !Faction::ALL.contains(f))
+        {
+            return Err("outside setup profile");
         }
-        Self::begin(Player::ALL, factions, [20; 2], &cards, base_terrain())
+        Self::begin(Player::ALL, factions, points, &cards, base_terrain())
     }
 }
 

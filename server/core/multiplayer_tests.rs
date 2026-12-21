@@ -123,9 +123,14 @@ fn multiplayer_pass_order_spades_and_six_rounds() {
             if rounds.owner() != Some(seat) {
                 rounds.end_turn(rounds.owner().unwrap()).unwrap();
             }
-            rounds
-                .pass(seat, Some(rounds.card(seat).id()), cults, context)
-                .unwrap();
+            let old = rounds.card(seat).id();
+            let before = rounds.clone();
+            assert!(rounds.pass(seat, Some(old), cults, context).is_err());
+            assert_eq!(rounds, before);
+            let card = *rounds.available().keys().next().unwrap();
+            rounds.pass(seat, Some(card), cults, context).unwrap();
+            // The last pass adds a coin to every untaken card.
+            assert_eq!(rounds.available()[&old], u8::from(seat == 2));
         }
         for seat in [1, 3, 0, 2] {
             assert_eq!(rounds.owner(), Some(seat));
@@ -136,7 +141,13 @@ fn multiplayer_pass_order_spades_and_six_rounds() {
             assert_eq!(rounds.round(), round);
             for seat in order {
                 assert_eq!(rounds.owner(), Some(seat));
-                let card = (round != 6).then(|| rounds.card(seat).id());
+                assert_eq!(
+                    rounds
+                        .next_income(seat, cults.positions(seat), context[seat])
+                        .is_some(),
+                    round < 6
+                );
+                let card = (round != 6).then(|| *rounds.available().keys().next().unwrap());
                 rounds.pass(seat, card, cults, context).unwrap();
             }
         }

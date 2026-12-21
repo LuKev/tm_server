@@ -1,7 +1,10 @@
-use super::Game;
+use super::{Game, TownTile};
 use crate::{
     economy::DevelopmentTrack,
-    features::{building_plane, mark, role, seat_features, seat_start, GLOBALS},
+    features::{
+        available_card_slot, building_plane, held_card_slot, mark, role, seat_features, seat_start,
+        GLOBALS,
+    },
     rounds::Phase,
     Player,
 };
@@ -35,8 +38,9 @@ impl Game {
             global[72 + bit] = f32::from(self.used_power & (1 << bit) != 0);
         }
         for (&id, &coins) in self.rounds.available() {
-            global[78 + 2 * usize::from(id)] = 1.0;
-            global[79 + 2 * usize::from(id)] = f32::from(coins) / 6.0;
+            let slot = available_card_slot(id);
+            global[slot] = 1.0;
+            global[slot + 1] = f32::from(coins) / 6.0;
         }
         for p in Player::ALL {
             let i = seat_start(p, observer);
@@ -54,7 +58,7 @@ impl Game {
             global[i + 28] =
                 self.bridges.iter().filter(|&&(_, seat)| seat == p).count() as f32 / 3.0;
             global[i + 29] = f32::from(passed == Some(p));
-            global[i + 30 + self.rounds.card(p).id() as usize] = 1.0;
+            global[i + held_card_slot(self.rounds.card(p).id())] = 1.0;
             for (j, set) in self.favors(p).into_iter().enumerate() {
                 global[i + 39 + j] = f32::from(set);
             }
@@ -64,7 +68,8 @@ impl Game {
             for (j, n) in self.cult_priest_counts(p).into_iter().flatten().enumerate() {
                 global[i + 61 + j] = f32::from(n) / 7.0;
             }
-            for (j, kind) in super::TownTile::ALL.into_iter().enumerate() {
+            let promos = [TownTile::Shipping, TownTile::Points, TownTile::DoubleCult];
+            for (j, kind) in TownTile::ALL.into_iter().chain(promos).enumerate() {
                 global[i + 69 + j] = self
                     .town_tiles
                     .values()

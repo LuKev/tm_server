@@ -124,6 +124,19 @@ pub struct Income {
     pub power: u32,
 }
 
+impl std::ops::Add for Income {
+    type Output = Self;
+
+    fn add(self, other: Self) -> Self {
+        Self {
+            coins: self.coins + other.coins,
+            workers: self.workers + other.workers,
+            priests: self.priests + other.priests,
+            power: self.power + other.power,
+        }
+    }
+}
+
 impl Income {
     pub fn apply(
         self,
@@ -198,6 +211,14 @@ pub fn round_income(
     card: BonusCard,
     favors: [bool; 12],
 ) -> Income {
+    recurring_income(faction, buildings, favors) + card.income()
+}
+
+pub(crate) fn recurring_income(
+    faction: Faction,
+    buildings: Buildings,
+    favors: [bool; 12],
+) -> Income {
     use Faction::*;
     let [dwellings, trading, temples, sanctuary, stronghold] = buildings.0.map(u32::from);
     let mut income = Income {
@@ -269,16 +290,9 @@ pub fn round_income(
             _ => income.power += 2,
         }
     }
-    let Income {
-        coins,
-        workers,
-        priests,
-        power,
-    } = card.income();
-    income.coins += coins + if favors[8] { 3 } else { 0 };
-    income.workers += workers + u32::from(favors[6]);
-    income.priests += priests;
-    income.power += power + u32::from(favors[6]) + if favors[7] { 4 } else { 0 };
+    income.coins += if favors[8] { 3 } else { 0 };
+    income.workers += u32::from(favors[6]);
+    income.power += u32::from(favors[6]) + if favors[7] { 4 } else { 0 };
     income
 }
 

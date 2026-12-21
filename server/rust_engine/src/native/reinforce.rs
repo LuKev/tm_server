@@ -1,18 +1,23 @@
-//! On-policy self-play. A linear softmax actor learns only from terminal W/D/L.
+//! On-policy self-play with terminal outcomes, paired returns or search.
 //! The signed trace sums each player's own log-probability gradients, not
 //! the derivative through the opponent's choice or through the game rules.
 use super::artifact::{self, Digest, ZERO};
 use super::replay::Start;
 use crate::position::{Move, NativePosition, Stage};
+use crate::rounds::SetupProfile;
 use crate::{features, random::Random, Player, Position};
 use std::path::Path;
+
+mod dense;
 
 const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
 const LOCAL: &[u8; 8] = b"TMPOL003";
 const INVENTORY: &[u8; 8] = b"TMPOL004";
+const FACTION: &[u8; 8] = b"TMPOL005";
 const PLAY: &[u8; 8] = b"TMPLAY01";
 const TAPE: &[u8; 8] = b"TMPGT001";
+const PLAN_TAPE: &[u8; 8] = b"TMPGT002";
 
 // Categorical fields from the canonical move record crossed with its tag.
 // Context fields share statistics across the arguments of the same action.
@@ -28,6 +33,32 @@ const LOCAL_STRIDE: usize = TARGETS + 2 * 7;
 const WITH_LOCAL: usize = WITH_VALUE + 26 * LOCAL_STRIDE;
 const BINS: usize = 8;
 const WALLET: usize = 6 * BINS;
+const WITH_INVENTORY: usize = WITH_LOCAL + 26 * 17 * WALLET;
+const FACTIONS: usize = crate::setup::Faction::ALL.len();
+
+// Pack the single-argument and binary tags in Move::bytes tightly. This
+// leaves room for a faction term per move class without dropping wallet bins.
+const CLASS_STARTS: [usize; 27] = {
+    let mut starts = [0; 27];
+    let mut tag = 0;
+    while tag < 26 {
+        let width = match tag {
+            0 | 2 | 5 | 17 | 18 => 1,
+            4 | 10 | 23 | 24 => 2,
+            _ => 17,
+        };
+        starts[tag + 1] = starts[tag] + width;
+        tag += 1;
+    }
+    assert!(WITH_LOCAL + starts[26] * (WALLET + FACTIONS) <= WITH_INVENTORY);
+    starts
+};
+
+fn faction_offset(tag: usize, arg: usize) -> usize {
+    let class = CLASS_STARTS[tag] + arg;
+    assert!(class < CLASS_STARTS[tag + 1]);
+    WITH_LOCAL + class * (WALLET + FACTIONS)
+}
 type Row = Vec<usize>;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -36,14 +67,71 @@ pub enum Recipe {
     Baseline,
     Local,
     Inventory,
+    Faction,
+    Dense,
+    Entropy,
+    SlowDense,
+    Board,
+    Guided,
+    Paired,
+    Spatial,
+    Ranked,
+    Ppo,
+    Links,
+    Competitive,
+    Tempered,
+    Barrier,
+    Episodic,
+    Margin,
 }
 
 impl Recipe {
+    pub fn is_paired(self) -> bool {
+        self.group_size() > 1
+    }
+
+    fn group_size(self) -> u32 {
+        match self {
+            Self::Paired
+            | Self::Spatial
+            | Self::Ppo
+            | Self::Links
+            | Self::Competitive
+            | Self::Tempered
+            | Self::Barrier
+            | Self::Episodic
+            | Self::Margin => 2,
+            Self::Ranked => 4,
+            _ => 1,
+        }
+    }
+
     fn recognize(bytes: &[u8]) -> Result<Self, String> {
-        [Self::Linear, Self::Baseline, Self::Local, Self::Inventory]
-            .into_iter()
-            .find(|r| bytes.starts_with(r.format().0))
-            .ok_or_else(|| "unknown actor schema".into())
+        [
+            Self::Linear,
+            Self::Baseline,
+            Self::Local,
+            Self::Inventory,
+            Self::Faction,
+            Self::Dense,
+            Self::Entropy,
+            Self::SlowDense,
+            Self::Board,
+            Self::Guided,
+            Self::Paired,
+            Self::Spatial,
+            Self::Ranked,
+            Self::Ppo,
+            Self::Links,
+            Self::Competitive,
+            Self::Tempered,
+            Self::Barrier,
+            Self::Episodic,
+            Self::Margin,
+        ]
+        .into_iter()
+        .find(|r| bytes.starts_with(r.format().0))
+        .ok_or_else(|| "unknown actor schema".into())
     }
 
     fn format(self) -> (&'static [u8; 8], usize) {
@@ -51,7 +139,23 @@ impl Recipe {
             Self::Linear => (MAGIC, SIZE),
             Self::Baseline => (ADVANTAGE, WITH_VALUE),
             Self::Local => (LOCAL, WITH_LOCAL),
-            Self::Inventory => (INVENTORY, WITH_LOCAL + 26 * 17 * WALLET),
+            Self::Inventory => (INVENTORY, WITH_INVENTORY),
+            Self::Faction => (FACTION, WITH_INVENTORY),
+            Self::Dense => (b"TMPOL006", dense::SIZE),
+            Self::Entropy => (b"TMPOL007", dense::SIZE),
+            Self::SlowDense => (b"TMPOL008", dense::SIZE),
+            Self::Board => (b"TMPOL009", dense::BOARD_SIZE),
+            Self::Guided => (b"TMPOL010", dense::BOARD_SIZE),
+            Self::Paired => (b"TMPOL011", dense::BOARD_SIZE),
+            Self::Spatial => (b"TMPOL012", dense::SPATIAL_SIZE),
+            Self::Ranked => (b"TMPOL013", dense::BOARD_SIZE),
+            Self::Ppo => (b"TMPOL014", dense::SPATIAL_SIZE),
+            Self::Links => (b"TMPOL015", dense::LINK_SIZE),
+            Self::Competitive => (b"TMPOL016", dense::SPATIAL_SIZE),
+            Self::Tempered => (b"TMPOL017", dense::SPATIAL_SIZE),
+            Self::Barrier => (b"TMPOL018", dense::SPATIAL_SIZE),
+            Self::Episodic => (b"TMPOL019", dense::SPATIAL_SIZE),
+            Self::Margin => (b"TMPOL020", dense::SPATIAL_SIZE),
         }
     }
 }
@@ -67,17 +171,23 @@ struct State {
 impl State {
     fn encode(p: &NativePosition) -> Result<Self, String> {
         let x = features::encode(p, &[])?;
+        Ok(Self::from_features(p, &x, Self::building_counts(&x)))
+    }
+
+    fn building_counts(x: &features::Encoded) -> [f32; 10] {
+        std::array::from_fn(|i| {
+            let start = (9 + i) * features::CELLS;
+            x.spatial[start..start + features::CELLS].iter().sum()
+        })
+    }
+
+    fn from_features(p: &NativePosition, x: &features::Encoded, counts: [f32; 10]) -> Self {
         let mut f = [0.; VALUE];
         for (i, v) in f[..80].iter_mut().enumerate() {
             *v = f64::from(x.global[96 + i] - x.global[176 + i]);
         }
-        let count = |k: usize| {
-            x.spatial[k * features::CELLS..][..features::CELLS]
-                .iter()
-                .sum::<f32>()
-        };
         for i in 0..5 {
-            f[80 + i] = f64::from(count(9 + i) - count(14 + i));
+            f[80 + i] = f64::from(counts[i] - counts[i + 5]);
         }
         for (v, &j) in f[85..].iter_mut().zip(&[0, 1, 11, 13]) {
             *v = f64::from(x.global[j]);
@@ -86,7 +196,7 @@ impl State {
             Stage::Setup(_) => 0,
             Stage::Play(g) => usize::from(g.rounds().round()),
         };
-        Ok(Self { features: f, round })
+        Self { features: f, round }
     }
 
     fn active(&self) -> impl Iterator<Item = (usize, f64)> + '_ {
@@ -137,7 +247,7 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
         base + 102 + usize::from(home),
         base + 109 + cell,
     ];
-    if matches!(recipe, Recipe::Local | Recipe::Inventory) {
+    if matches!(recipe, Recipe::Local | Recipe::Inventory | Recipe::Faction) {
         let offset = WITH_VALUE + tag * LOCAL_STRIDE;
         indices.push(offset + 17 * round + arg);
         indices.push(offset + 17 * (7 + tile) + arg);
@@ -170,7 +280,20 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
     }
     // Interact each move class with the acting player's raw resource counts.
     // All six fields use the same one-hot bins: 0, 1, ..., 6, 7 or more.
-    if recipe == Recipe::Inventory {
+    if matches!(recipe, Recipe::Inventory | Recipe::Faction) {
+        let offset = if recipe == Recipe::Faction {
+            let owner = p.decision_owner();
+            let faction = match p.stage() {
+                Stage::Setup(s) => s.factions()[owner.index()],
+                Stage::Play(g) => g.faction(owner),
+            } as usize;
+            assert!((1..=FACTIONS).contains(&faction));
+            let start = faction_offset(tag, arg);
+            indices.push(start + WALLET + faction - 1);
+            start
+        } else {
+            WITH_LOCAL + (tag * 17 + arg) * WALLET
+        };
         if let Stage::Play(g) = p.stage() {
             let r = g.wallet(p.decision_owner()).resources;
             let power = r.power;
@@ -182,7 +305,6 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
                 power.two,
                 power.three,
             ];
-            let offset = WITH_LOCAL + (tag * 17 + arg) * WALLET;
             for (j, n) in counts.into_iter().enumerate() {
                 indices.push(offset + j * BINS + (n as usize).min(BINS - 1));
             }
@@ -191,8 +313,9 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
     indices
 }
 
-/// A trained base-profile actor. Load once and reuse across decisions.
+/// A trained actor. Load once and reuse across decisions.
 pub struct Policy {
+    dense: Option<dense::Network>,
     recipe: Recipe,
     weights: Vec<f64>,
     first: Vec<f64>,
@@ -205,6 +328,26 @@ pub struct Policy {
 }
 
 impl Policy {
+    #[cfg(test)]
+    pub(super) fn test_policy() -> Self {
+        Self::initial(77, 1, 0.01, ZERO, Recipe::Linear).unwrap()
+    }
+
+    pub(super) fn profile(&self) -> SetupProfile {
+        if matches!(
+            self.recipe,
+            Recipe::Competitive
+                | Recipe::Tempered
+                | Recipe::Barrier
+                | Recipe::Episodic
+                | Recipe::Margin
+        ) {
+            SetupProfile::Competitive
+        } else {
+            SetupProfile::Base
+        }
+    }
+
     /// Noise-free move selection from the real decision owner's perspective.
     /// With zero simulations this returns the greedy policy (seeded ties).
     /// A naturally completed position has no next move.
@@ -245,10 +388,34 @@ impl Policy {
         if !(1..=1024).contains(&games) || !rate.is_finite() || rate <= 0.0 {
             return Err("invalid episode count or learning rate".into());
         }
+        if games % recipe.group_size() != 0 {
+            return Err("self-play requires complete groups of games".into());
+        }
         let n = recipe.format().1;
-        Ok(Self {
+        let mut weights = vec![0.; n];
+        let dense = matches!(
             recipe,
-            weights: vec![0.; n],
+            Recipe::Dense
+                | Recipe::Entropy
+                | Recipe::SlowDense
+                | Recipe::Board
+                | Recipe::Guided
+                | Recipe::Paired
+                | Recipe::Spatial
+                | Recipe::Ranked
+                | Recipe::Ppo
+                | Recipe::Links
+                | Recipe::Competitive
+                | Recipe::Tempered
+                | Recipe::Barrier
+                | Recipe::Episodic
+                | Recipe::Margin
+        )
+        .then(|| dense::Network::initial(&mut weights, seed));
+        Ok(Self {
+            dense,
+            recipe,
+            weights,
             first: vec![0.; n],
             second: vec![0.; n],
             updates: 0,
@@ -259,18 +426,45 @@ impl Policy {
         })
     }
 
+    fn with_board(self, runtime: Digest) -> Result<Self, String> {
+        if self.recipe != Recipe::Entropy || self.runtime == ZERO || self.updates == 0 {
+            return Err(
+                "board expansion requires a trained entropy checkpoint with optimizer state".into(),
+            );
+        }
+        let mut model = Self::initial(self.seed, self.games, self.rate, runtime, Recipe::Board)?;
+        model.updates = self.updates;
+        model.weights[..dense::SIZE].copy_from_slice(&self.weights);
+        model.first[..dense::SIZE].copy_from_slice(&self.first);
+        model.second[..dense::SIZE].copy_from_slice(&self.second);
+        model.sync()?;
+        Ok(model)
+    }
+
     fn logit(&self, x: &Row) -> f64 {
         x.iter().map(|&i| self.weights[i]).sum()
     }
 
-    pub(super) fn value(&self, p: &NativePosition) -> Result<f32, String> {
-        if self.recipe == Recipe::Linear {
-            return Ok(0.);
+    pub(super) fn evaluate(
+        &self,
+        p: &NativePosition,
+        moves: &[Move],
+        zero: bool,
+    ) -> Result<crate::search::Evaluation, String> {
+        if let Some(net) = &self.dense {
+            return net.evaluate(self, p, moves, zero);
         }
-        Ok(State::encode(p)?.predict(&self.weights) as f32)
+        Ok(crate::search::Evaluation {
+            logits: self.linear_logits(p, moves),
+            value: if zero || self.recipe == Recipe::Linear {
+                0.
+            } else {
+                State::encode(p)?.predict(&self.weights) as f32
+            },
+        })
     }
 
-    pub(super) fn logits(&self, p: &NativePosition, actions: &[Move]) -> Vec<f32> {
+    fn linear_logits(&self, p: &NativePosition, actions: &[Move]) -> Vec<f32> {
         actions
             .iter()
             .map(|&a| self.logit(&row(p, a, self.recipe)) as f32)
@@ -278,7 +472,10 @@ impl Policy {
     }
 
     fn probabilities(&self, rows: &[Row]) -> Vec<f64> {
-        let mut probs: Vec<_> = rows.iter().map(|x| self.logit(x)).collect();
+        Self::softmax(rows.iter().map(|x| self.logit(x)).collect())
+    }
+
+    fn softmax(mut probs: Vec<f64>) -> Vec<f64> {
         let peak = probs.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         for x in &mut probs {
             *x = (*x - peak).exp();
@@ -297,6 +494,9 @@ impl Policy {
         tape: &mut Vec<u8>,
         stats: &mut Stats,
     ) -> Result<(), String> {
+        if let Some(net) = &self.dense {
+            return net.episode(self, seed, grad, tape, stats);
+        }
         let start = Start::sample(seed);
         let mut pos = start.position()?;
         let mut rng = Random(start.seed);
@@ -358,26 +558,89 @@ impl Policy {
     }
 
     fn update(&mut self, tape: &mut Vec<u8>, stats: &mut Stats) -> Result<(), String> {
-        let mut grad = vec![0.; self.weights.len()];
         let mut rng =
             Random(self.seed ^ u64::from(self.updates).wrapping_mul(0xb169_d475_d91a_295f));
-        for _ in 0..self.games {
-            self.episode(rng.next_u64(), &mut grad, tape, stats)?;
+        let starts = self.games / self.recipe.group_size();
+        if self.recipe == Recipe::Ppo {
+            let seeds: Vec<_> = (0..starts).map(|_| rng.next_u64()).collect();
+            return self.ppo_batch(&seeds, tape, stats);
+        }
+        let mut grad = vec![0.; self.weights.len()];
+        if (self.recipe == Recipe::Faction || self.dense.is_some()) && starts >= 4 {
+            // Fixed shards and reduction order: scheduling cannot change the
+            // random starts, tape order or floating-point sums on reproduction.
+            let seeds: Vec<_> = (0..starts).map(|_| rng.next_u64()).collect();
+            let policy = &*self;
+            std::thread::scope(|scope| -> Result<(), String> {
+                let workers: Vec<_> = seeds
+                    .chunks(seeds.len().div_ceil(4))
+                    .map(|chunk| {
+                        scope.spawn(move || {
+                            let mut partial = vec![0.; policy.weights.len()];
+                            let mut log = Vec::new();
+                            let mut counts = Stats::default();
+                            for &seed in chunk {
+                                policy.episode(seed, &mut partial, &mut log, &mut counts)?;
+                            }
+                            Ok::<_, String>((partial, log, counts))
+                        })
+                    })
+                    .collect();
+                for worker in workers {
+                    let (partial, log, counts) =
+                        worker.join().map_err(|_| "self-play worker failed")??;
+                    for (g, delta) in grad.iter_mut().zip(partial) {
+                        *g += delta;
+                    }
+                    tape.extend(log);
+                    stats.games += counts.games;
+                    stats.draws += counts.draws;
+                    stats.decisions += counts.decisions;
+                    stats.searches += counts.searches;
+                    stats.changes += counts.changes;
+                    stats.margin_ties += counts.margin_ties;
+                }
+                Ok(())
+            })?;
+        } else {
+            for _ in 0..starts {
+                self.episode(rng.next_u64(), &mut grad, tape, stats)?;
+            }
         }
         self.updates += 1;
-        // Adam ascent, with one update per batch of complete games.
-        let t = f64::from(self.updates);
+        self.adam(grad, f64::from(self.updates))
+    }
+
+    fn adam(&mut self, grad: Vec<f64>, t: f64) -> Result<(), String> {
         let m_corr = 1. - 0.9f64.powf(t);
         let v_corr = 1. - 0.999f64.powf(t);
+        let dense_rate = self.rate
+            * if self.recipe == Recipe::SlowDense {
+                0.02
+            } else {
+                0.1
+            };
         for (i, g) in grad.into_iter().enumerate() {
             let g = g / (2. * f64::from(self.games));
             self.first[i] = 0.9 * self.first[i] + 0.1 * g;
             self.second[i] = 0.999 * self.second[i] + 0.001 * g * g;
+            let rate = if i >= WITH_INVENTORY {
+                dense_rate
+            } else {
+                self.rate
+            };
             self.weights[i] +=
-                self.rate * (self.first[i] / m_corr) / ((self.second[i] / v_corr).sqrt() + 1e-8);
+                rate * (self.first[i] / m_corr) / ((self.second[i] / v_corr).sqrt() + 1e-8);
             if !self.weights[i].is_finite() {
                 return Err("nonfinite actor update".into());
             }
+        }
+        self.sync()
+    }
+
+    fn sync(&mut self) -> Result<(), String> {
+        if let Some(net) = &mut self.dense {
+            net.sync(&self.weights)?;
         }
         Ok(())
     }
@@ -408,7 +671,9 @@ impl Policy {
             if !temperature.is_finite() || temperature <= 0. {
                 return Err("invalid play temperature".into());
             }
-            let mut actor = Self::initial(0, 1, 1., ZERO, recipe)?;
+            // Play exports have no training batch; use a valid placeholder
+            // for paired recipes. The zero runtime still forbids resuming.
+            let mut actor = Self::initial(0, recipe.group_size(), 1., ZERO, recipe)?;
             for x in &mut actor.weights {
                 *x = f64::from_bits(r.long()?);
                 if !x.is_finite() {
@@ -416,6 +681,7 @@ impl Policy {
                 }
             }
             r.done()?;
+            actor.sync()?;
             return Ok((actor, id));
         }
         let recipe = Recipe::recognize(&bytes)?;
@@ -445,8 +711,86 @@ impl Policy {
         if model.second.iter().any(|x| *x < 0.) {
             return Err("negative second moment".into());
         }
+        model.sync()?;
         Ok((model, id))
     }
+}
+
+/// Add zero-initialized board inputs without taking an optimizer step.
+/// The parent ID identifies the original training state. There is no game tape.
+pub fn expand_board(out: &Path, source: &Path) -> Result<Digest, String> {
+    let (old, parent) = Policy::load(source)?;
+    let model = old.with_board(super::runtime_id()?)?;
+    let data = model.bytes(parent, ZERO);
+    artifact::publish(out, &data)?;
+    if artifact::read(out)? != data {
+        return Err("expanded checkpoint mismatch".into());
+    }
+    Ok(Policy::load(out)?.1)
+}
+
+/// Fork a board experiment or change the rate of an existing recipe.
+/// Preserve the training position and Adam state.
+/// This is an explicit lineage boundary, not a relaxed segment resume.
+pub fn branch(out: &Path, source: &Path, recipe: Recipe, rate: f64) -> Result<Digest, String> {
+    let (mut model, parent) = Policy::load(source)?;
+    if model.runtime == ZERO || model.updates == 0 {
+        return Err("branch requires a trained checkpoint with optimizer state".into());
+    }
+    if !matches!(
+        recipe,
+        Recipe::Board
+            | Recipe::Guided
+            | Recipe::Paired
+            | Recipe::Spatial
+            | Recipe::Ranked
+            | Recipe::Ppo
+            | Recipe::Links
+            | Recipe::Competitive
+            | Recipe::Tempered
+            | Recipe::Barrier
+            | Recipe::Episodic
+            | Recipe::Margin
+    ) || !rate.is_finite()
+        || rate <= 0.
+        || model.games % recipe.group_size() != 0
+    {
+        return Err("invalid branch recipe, rate or game count".into());
+    }
+    match (model.recipe, recipe) {
+        (Recipe::Paired, Recipe::Spatial) | (Recipe::Spatial, Recipe::Links) => {
+            let size = recipe.format().1;
+            model.weights.resize(size, 0.);
+            model.first.resize(size, 0.);
+            model.second.resize(size, 0.);
+        }
+        (Recipe::Board, Recipe::Board | Recipe::Guided | Recipe::Paired) => {}
+        (Recipe::Spatial, Recipe::Competitive) => {}
+        (
+            Recipe::Competitive,
+            Recipe::Tempered | Recipe::Barrier | Recipe::Episodic | Recipe::Margin,
+        )
+        | (
+            Recipe::Tempered | Recipe::Barrier | Recipe::Episodic | Recipe::Margin,
+            Recipe::Competitive,
+        ) => {}
+        (Recipe::Paired, Recipe::Ranked) | (Recipe::Ranked, Recipe::Paired) => {}
+        // Past this point both Adam bias corrections round to one, so
+        // switching between one and two steps needs no new counter.
+        (Recipe::Spatial, Recipe::Ppo) | (Recipe::Ppo, Recipe::Spatial)
+            if 1. - 0.999f64.powf(f64::from(model.updates)) == 1. => {}
+        (old, new) if old == new => {}
+        _ => return Err("invalid training objective or spatial expansion source".into()),
+    }
+    model.recipe = recipe;
+    model.rate = rate;
+    model.runtime = super::runtime_id()?;
+    let data = model.bytes(parent, ZERO);
+    artifact::publish(out, &data)?;
+    if artifact::read(out)? != data {
+        return Err("branch differs from intended training state".into());
+    }
+    Ok(Policy::load(out)?.1)
 }
 
 /// Export weights only. For linear actors the mean weights give exactly
@@ -461,6 +805,9 @@ pub fn export(
         return Err("invalid play temperature".into());
     }
     let (mut a, first) = Policy::load(source)?;
+    if a.dense.is_some() && other.is_some() {
+        return Err("cannot average nonlinear actors".into());
+    }
     let mut second = ZERO;
     if let Some(other) = other {
         let (b, id) = Policy::load(other)?;
@@ -472,12 +819,27 @@ pub fn export(
             *x = *x * 0.5 + y * 0.5;
         }
     }
-    let mut data = a.recipe.format().0.to_vec();
+    // Training objectives differ, but these play weights use exactly the
+    // existing board layout. Keep them usable by the frozen evaluator.
+    let schema = match a.recipe {
+        Recipe::Guided | Recipe::Paired | Recipe::Ranked => Recipe::Board,
+        Recipe::Ppo => Recipe::Spatial,
+        Recipe::Tempered | Recipe::Barrier | Recipe::Episodic | Recipe::Margin => {
+            Recipe::Competitive
+        }
+        other => other,
+    };
+    let mut data = schema.format().0.to_vec();
     data.extend(first);
     data.extend(second);
     data.extend(temperature.to_le_bytes());
     for (i, mut x) in a.weights.into_iter().enumerate() {
-        if !(SIZE..WITH_VALUE).contains(&i) {
+        // Scale only the linear move score and one side of the learned
+        // move dot product. Keep the shared trunk and value head intact.
+        if (i < WITH_INVENTORY && !(SIZE..WITH_VALUE).contains(&i))
+            || dense::MOVE_EMBEDDINGS.contains(&i)
+            || i >= dense::BOARD_SIZE
+        {
             x /= temperature;
         }
         if !x.is_finite() || !(x as f32).is_finite() {
@@ -504,10 +866,17 @@ pub struct Stats {
     pub decisions: u64,
     pub draws: u64,
     pub updates: u32,
+    pub searches: u64,
+    pub changes: u64,
+    pub margin_ties: u64,
+    pub replayed: u64,
+    pub clipped: u64,
+    pub replay_kl: f64,
 }
 
 /// Each segment can be regenerated bit for bit from its parent. The compact
-/// tape records chosen indices in sorted legal lists and terminal keys/WDL.
+/// tape records indices in sorted native moves (v1) or payment plans (v2)
+/// followed by terminal keys/WDL. Never replay plan indices as raw moves.
 pub struct Training {
     pub seed: u64,
     pub games: u32,
@@ -555,7 +924,14 @@ pub fn segment(
         model.update(&mut tape, &mut stats)?;
     }
     stats.updates = model.updates;
-    let data = artifact::framed(TAPE, tape);
+    let data = artifact::framed(
+        if model.dense.is_some() {
+            PLAN_TAPE
+        } else {
+            TAPE
+        },
+        tape,
+    );
     let weights = model.bytes(actor, artifact::sha256(&data));
     let log = out.with_added_extension("tape");
     if !verify {
@@ -622,6 +998,97 @@ mod tests {
         }
         assert_eq!(seen, [true; 2]);
         assert_eq!(p.choose_rollout(&pos, 2, &|| false).unwrap(), (None, 0));
+    }
+
+    #[test]
+    fn spatial_fork_keeps_the_parent_policy_until_the_first_update() {
+        check_expansion(Recipe::Paired, Recipe::Spatial);
+        check_expansion(Recipe::Spatial, Recipe::Links);
+    }
+
+    fn check_expansion(source: Recipe, target: Recipe) {
+        let dir = std::env::temp_dir().join(format!("native-spatial-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("paired");
+        let dest = dir.join("expanded");
+        let mut actor = Policy::initial(34, 4, 0.0025, [1; 32], source).unwrap();
+        actor.update(&mut vec![], &mut Stats::default()).unwrap();
+        artifact::publish(&src, &actor.bytes(ZERO, ZERO)).unwrap();
+        branch(&dest, &src, target, actor.rate).unwrap();
+        let (mut expanded, _) = Policy::load(&dest).unwrap();
+        assert_eq!(expanded.recipe, target);
+        let play = dir.join("actor.play");
+        export(&play, &dest, None, 1.).unwrap();
+        let portable = Policy::load(&play).unwrap().0;
+        assert_eq!(portable.weights, expanded.weights);
+        assert!(branch(&dir.join("invalid"), &play, Recipe::Spatial, actor.rate).is_err());
+        std::fs::remove_file(play).unwrap();
+        assert_eq!(expanded.updates, actor.updates);
+        for (x, y) in [
+            (&actor.weights, &expanded.weights),
+            (&actor.first, &expanded.first),
+            (&actor.second, &expanded.second),
+        ] {
+            assert_eq!(&y[..x.len()], x);
+            assert!(y[x.len()..].iter().all(|v| *v == 0.));
+        }
+        let mut p = Start::sample(11).position().unwrap();
+        let mut rng = Random(42);
+        for _ in 0..1024 {
+            if p.outcome(Player::First).is_some() {
+                break;
+            }
+            let moves = p.legal_actions();
+            let a = actor.evaluate(&p, &moves, false).unwrap();
+            let b = expanded.evaluate(&p, &moves, false).unwrap();
+            assert_eq!(a.logits, b.logits);
+            assert_eq!(a.value, b.value);
+            p.apply(&moves[rng.index(moves.len())]).unwrap();
+        }
+        assert!(p.outcome(Player::First).is_some());
+        let mut stats = Stats::default();
+        expanded.update(&mut vec![], &mut stats).unwrap();
+        assert_eq!(stats.games, 4);
+        assert!(expanded.weights[source.format().1..]
+            .iter()
+            .any(|x| *x != 0.));
+        assert!(branch(&dir.join("bad"), &dest, Recipe::Paired, actor.rate).is_err());
+        std::fs::remove_file(src).unwrap();
+        std::fs::remove_file(dest).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn board_temperature_scales_every_logit_but_not_leaf_values() {
+        let dir = std::env::temp_dir().join(format!("native-prior-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("board");
+        let dest = dir.join("actor");
+        let mut actor = Policy::initial(34, 4, 0.01, [1; 32], Recipe::Board).unwrap();
+        actor.update(&mut vec![], &mut Stats::default()).unwrap();
+        artifact::publish(&src, &actor.bytes(ZERO, ZERO)).unwrap();
+        assert!(export(&dest, &src, Some(&src), 1.).is_err());
+        export(&dest, &src, None, 2.).unwrap();
+        let tempered = Policy::load(&dest).unwrap().0;
+        let mut p = Start::sample(11).position().unwrap();
+        let mut nonzero = false;
+        for _ in 0..32 {
+            let moves = p.legal_actions();
+            let a = actor.evaluate(&p, &moves, false).unwrap();
+            let b = tempered.evaluate(&p, &moves, false).unwrap();
+            assert_eq!(a.value, b.value);
+            assert_eq!(a.logits.len(), b.logits.len());
+            for (x, y) in a.logits.iter().zip(b.logits) {
+                nonzero |= *x != 0.;
+                assert_eq!(*x, 2. * y);
+            }
+            p.apply(&moves[0]).unwrap();
+        }
+        assert!(nonzero);
+        for file in [src, dest] {
+            std::fs::remove_file(file).unwrap();
+        }
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]
@@ -714,6 +1181,66 @@ mod tests {
         std::fs::remove_file(path.with_added_extension("tape")).unwrap();
         std::fs::remove_file(path).unwrap();
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn same_terrain_factions_can_learn_opposite_upgrade_preferences() {
+        use crate::{
+            board::Hex,
+            economy::Building,
+            game::{Action, ConstructionAction},
+            setup::Faction,
+        };
+        let mut p = Policy::initial(0, 4, 0.01, ZERO, Recipe::Faction).unwrap();
+        assert_eq!(p.weights.len(), Recipe::Inventory.format().1);
+        let actions = [Building::Temple, Building::Stronghold].map(|building| {
+            Move::Play(Action::Construction(ConstructionAction::Upgrade {
+                at: Hex(0, 0),
+                building,
+            }))
+        });
+        // Counterfactual feature probe, not a game: hold every field but
+        // faction fixed. A gradient step for one must not tie the other.
+        let positions = [Faction::Swarmlings, Faction::Mermaids]
+            .map(|f| NativePosition::sample([f, Faction::Witches], 42).unwrap());
+        let mut grad = vec![0.; p.weights.len()];
+        for (choice, pos) in positions.iter().enumerate() {
+            let rows = actions.map(|a| row(pos, a, p.recipe));
+            score_gradient(&mut grad, &rows, &p.probabilities(&rows), choice, 1.);
+        }
+        p.weights = grad;
+        for (choice, pos) in positions.iter().enumerate() {
+            let logits = p.evaluate(pos, &actions, true).unwrap().logits;
+            assert!(logits[choice] > logits[1 - choice]);
+        }
+    }
+
+    #[test]
+    fn faction_rows_keep_resource_bins_and_follow_the_owner() {
+        for seed in 0..8 {
+            let start = Start::sample(seed);
+            let mut pos = start.position().unwrap();
+            let mut rng = Random(seed);
+            while pos.outcome(Player::First).is_none() {
+                let owner = pos.decision_owner();
+                let faction = start.factions[owner.index()] as usize;
+                let actions = pos.legal_actions();
+                for &a in &actions {
+                    let old = row(&pos, a, Recipe::Inventory);
+                    let new = row(&pos, a, Recipe::Faction);
+                    let n = old.iter().take_while(|&&i| i < WITH_LOCAL).count();
+                    assert_eq!(&new[..n], &old[..n]);
+                    let b = a.bytes();
+                    let base = faction_offset(b[1] as usize, b[2].min(16) as usize);
+                    assert_eq!(new[n], base + WALLET + faction - 1);
+                    assert!(old[n..]
+                        .iter()
+                        .map(|&i| (i - WITH_LOCAL) % WALLET)
+                        .eq(new[n + 1..].iter().map(|&i| i - base)));
+                }
+                pos.apply(&actions[rng.index(actions.len())]).unwrap();
+            }
+        }
     }
 
     #[test]

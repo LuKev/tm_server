@@ -1,7 +1,20 @@
 load("@rules_rust//rust:defs.bzl", "rust_binary", "rust_library", "rust_test")
 
+# Optional Linux trainer: --define=tm_openblas=1 requires LP64 libopenblas.
+config_setting(
+    name = "linux_openblas",
+    constraint_values = ["@platforms//os:linux"],
+    define_values = {"tm_openblas": "1"},
+)
+
+_ENGINE_FEATURES = select({
+    ":linux_openblas": ["openblas"],
+    "//conditions:default": [],
+})
+
 rust_library(
     name = "engine",
+    crate_features = _ENGINE_FEATURES,
     deps = ["//core:tm_core"],
     srcs = glob(["src/**/*.rs"]),
     edition = "2021",
@@ -11,6 +24,7 @@ rust_library(
 rust_test(
     name = "engine_test",
     crate = ":engine",
+    crate_features = _ENGINE_FEATURES,
 )
 
 rust_binary(
@@ -19,6 +33,18 @@ rust_binary(
     edition = "2021",
     deps = [":engine"],
     visibility = ["//visibility:public"],
+)
+
+rust_binary(
+    name = "checkpoint_elo",
+    srcs = ["bin/checkpoint_elo.rs"],
+    edition = "2021",
+    deps = [":engine", "@web_crates//:serde_json"],
+)
+
+rust_test(
+    name = "checkpoint_elo_test",
+    crate = ":checkpoint_elo",
 )
 
 rust_binary(
@@ -65,7 +91,7 @@ rust_binary(
     srcs = ["parity/search_fixture.rs"],
     edition = "2021",
     testonly = True,
-    deps = [":engine"],
+    deps = [":engine", "//core:archive_core"],
 )
 
 rust_test(
