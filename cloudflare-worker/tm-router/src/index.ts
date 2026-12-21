@@ -87,7 +87,6 @@ export default {
 		// Route /api/* to the TM server (backend)
 		if (path.startsWith('/api')) {
 			const targetUrl = `https://tm-server-production.up.railway.app${path}${url.search}`;
-			console.log(`Forwarding API request to: ${targetUrl}`);
 
 			// Special handling for WebSockets
 			if (request.headers.get('Upgrade') === 'websocket') {

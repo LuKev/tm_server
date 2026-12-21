@@ -100,14 +100,16 @@ describe('tm-router worker', () => {
 		expect(fetchMock).toHaveBeenCalledWith('https://lukev.github.io/website/tm-notes', expect.anything());
 	});
 
-	it('proxies API requests with manual redirect handling', async () => {
+	it('forwards API query parameters without logging them and handles redirects manually', async () => {
 		const fetchMock = vi.fn().mockResolvedValue(new Response('api'));
 		vi.stubGlobal('fetch', fetchMock);
+		const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-		await worker.fetch(new Request('https://kezilu.com/api/replay/start', { method: 'POST', body: 'x=1' }));
+		await worker.fetch(new Request('https://kezilu.com/api/replay/start?ref=test-only', { method: 'POST', body: 'x=1' }));
 
+		expect(JSON.stringify(log.mock.calls)).not.toContain('test-only');
 		expect(fetchMock).toHaveBeenCalledWith(
-			'https://tm-server-production.up.railway.app/api/replay/start',
+			'https://tm-server-production.up.railway.app/api/replay/start?ref=test-only',
 			expect.objectContaining({
 				method: 'POST',
 				redirect: 'manual',
