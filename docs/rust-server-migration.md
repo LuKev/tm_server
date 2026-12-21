@@ -47,7 +47,7 @@ an appropriate profile.
   assumption for private games. It does not authenticate account ownership.
   Keep `TM_ENABLE_TEST_COMMANDS` unset outside isolated tests.
 - [replay](../server/replay/) imports Snellman ledgers, BGA logs and
-  [concise notation](../CONCISE_NOTATION_FORMAT.md). Recorded observations
+  [concise notation](../server/replay/lib.rs). Recorded observations
   supply resource and score changes. Handwritten logs without observations
   may require estimates. A matching ledger score alone cannot validate
   action legality.

@@ -14,7 +14,7 @@ external platform contracts. Test files exercise the contract of their group.
 | `client` | [frontend](frontend.md) | eslint.config.js index.html playwright.config.ts pw-no-server.config.ts vite.config.ts |
 | `client/src` | [frontend](frontend.md) | App.css App.tsx index.css main.tsx |
 | `client/src/components/CultTracks` | [frontend](frontend.md) | CultTracks.tsx |
-| `client/src/components` | [frontend](frontend.md) | CustomMapEditor.css CustomMapEditor.tsx EndGameScoring.tsx FactionSelector.tsx Game.css Game.tsx ImportGame.css ImportGame.tsx Lobby.css Lobby.tsx MissingInfoModal.tsx PowerSpadeControls.tsx Replay.tsx ReplayControls.tsx ReplayLog.tsx |
+| `client/src/components` | [frontend](frontend.md) | Conversions.tsx CustomMapEditor.css CustomMapEditor.tsx EndGameScoring.tsx FactionSelector.tsx Game.css Game.tsx ImportGame.css ImportGame.tsx Lobby.css Lobby.tsx MissingInfoModal.tsx PowerSpadeControls.tsx Replay.tsx ReplayControls.tsx ReplayLog.tsx TerrainWheel.tsx |
 | `client/src/components/GameBoard` | [frontend](frontend.md) | FavorTiles.css FavorTiles.tsx GameBoard.tsx HexGridCanvas.tsx PassingTiles.css PassingTiles.tsx PlayerBoards.css PlayerBoards.tsx PlayerSummaryBar.tsx PowerActions.css PowerActions.tsx ScoringTiles.css ScoringTiles.tsx TownTiles.css TownTiles.tsx |
 | `client/src/components/shared` | [frontend](frontend.md) | FavorTileFace.tsx GamePrimitives.tsx Icons.tsx Modal.css Modal.tsx ShippingDiggingDisplay.tsx TownTileFace.tsx drawTownReward.ts iconGeometry.ts townTileGeometry.ts |
 | `client/src/data` | [frontend](frontend.md) | baseGameMap.ts constants.ts factionBoards.ts factions.ts favorTiles.tsx mapCatalog.ts townTiles.ts |
@@ -34,13 +34,14 @@ external platform contracts. Test files exercise the contract of their group.
 | `server/core/game` | [rules](rules.md) | construction.rs decision.rs encode.rs expansion_scoring.rs identity.rs power_moves.rs rewards.rs specials.rs variant_tests.rs variants.rs |
 | `server/replay` | [server](server.md) | bga.rs http.rs imports.rs lib.rs snapshot.rs snellman.rs state.rs tests.rs |
 | `server/replay/bin` | [server](server.md) | bga_test.rs convert_to_concise.rs fetch_bga_log.rs fetch_snellman_batch.rs replay_validator.rs |
-| `server/rust_engine/bin` | [ai](ai.md) | tm_az.rs tm_az_transfer.rs |
+| `server/rust_engine/bin` | [ai](ai.md) | checkpoint_elo.rs tm_az.rs tm_az_transfer.rs |
 | `server/rust_engine/formal` | [operations and models](README.md) | Checkpoint.tla Confirmation.tla Construction.tla CultContract.tla CultSlots.tla Delivery.tla Navigation.tla PowerContract.tla ReplayContract.tla RoundContract.tla SearchContracts.tla Seating.tla SetupContract.tla Viewer.tla check.sh |
 | `server/rust_engine/parity` | [ai](ai.md) | native_smoke.sh network_fixture.rs rules_test.rs search_fixture.rs transfer_smoke.sh |
 | `server/rust_engine/src` | [ai](ai.md) | exact.rs features.rs lib.rs native.rs network.rs objective.rs search.rs self_play.rs tests.rs |
-| `server/rust_engine/src/native` | [ai](ai.md) | artifact.rs eval.rs reinforce.rs replay.rs rollout.rs run.rs transfer.rs |
+| `server/rust_engine/src/native` | [ai](ai.md) | artifact.rs eval.rs payments.rs reinforce.rs replay.rs rollout.rs run.rs transfer.rs |
+| `server/rust_engine/src/native/reinforce` | [ai](ai.md) | dense.rs |
+| `server/rust_engine/src/native/reinforce/dense` | [ai](ai.md) | links.rs |
 | `server/rust_engine/src/network` | [ai](ai.md) | accelerate.rs learn.rs |
 | `server/sessions` | [server](server.md) | clock.rs lib.rs lobby.rs play.rs |
 | `server/tools` | [operations and models](README.md) | check_invariants.sh client_build_test.sh client_dependencies.sh client_playwright_test.sh scenarios.sh tm_router_dependencies.sh |
-| `server/web` | [server](server.md) | actions.rs lib.rs main.rs play.rs scenarios.rs table.rs |
-| `skills/reduce-tech-debt/scripts` | [operations and models](README.md) | find_duplicate_blocks.mjs find_unused_ts_exports.mjs sources.mjs |
+| `server/web` | [server](server.md) | actions.rs history.rs lib.rs main.rs play.rs replay_solo.rs scenarios.rs solo.rs solo_log.rs table.rs |
