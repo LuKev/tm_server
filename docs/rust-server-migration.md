@@ -9,6 +9,19 @@ stage runs the optimized binary as an unprivileged user. Railway checks
 `/health` before switching traffic. Keep `.dockerignore` in sync with the
 server target's inputs.
 
+## Deployments
+
+Pushing to `main` deploys the client, not the server. Keep Railway's
+GitHub autodeploy disabled for the backend. A Git checkout lacks the
+private play exports required by Bazel and the Docker image.
+
+Release the backend with a private Railway CLI upload that preserves
+the `/server` root and includes the four `server/web/models/*.play`
+files pinned in [solo.rs](../server/web/solo.rs). Never commit the
+exports or put them in the client. For coordinated changes, deploy a
+backward-compatible server first, then push the client. Check `/health`
+and a solo game after replacing the server.
+
 To test the deployment image from `server/` run
 
 ```sh
