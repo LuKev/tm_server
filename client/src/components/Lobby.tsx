@@ -35,11 +35,11 @@ type LobbyErrorPayload = string | {
 }
 
 const engineLevels = [
-  { id: 1200, name: 'Apprentice', available: true },
-  { id: 1400, name: 'Good player', available: true },
-  { id: 1500, name: 'Strong player', available: true },
-  { id: 1600, name: 'Expert', available: true },
-  { id: 1700, name: 'Master', available: false },
+  { id: 1200, name: 'Apprentice' },
+  { id: 1400, name: 'Good player' },
+  { id: 1500, name: 'Strong player' },
+  { id: 1600, name: 'Expert' },
+  { id: 1700, name: 'Master' },
 ]
 const baseFactions = FACTIONS.filter(f => !f.isFanFaction && !f.isFireIceFaction)
   .sort((a, b) => a.name.localeCompare(b.name))
@@ -103,7 +103,12 @@ export function Lobby(): React.ReactElement {
   const [botFaction, setBotFaction] = useState('')
 
   const trimmedPlayerName = playerName.trim()
-  const activePlayerName = trimmedPlayerName || storedLocalPlayerId?.trim() || ''
+  const activePlayerName = trimmedPlayerName || (storedLocalPlayerId?.trim() ?? '')
+  const mapName = ({ customMap, mapId }: GameInfo): string => {
+    const custom = customMap?.name?.trim()
+    if (custom) return custom
+    return availableMaps.find((map) => map.id === mapId)?.name ?? (mapId === 'custom' ? 'Custom' : mapId)
+  }
   const joinedGame = useMemo(
     () => games.find((game) => activePlayerName !== '' && game.players.includes(activePlayerName) && !game.started) ?? null,
     [activePlayerName, games],
@@ -114,8 +119,8 @@ export function Lobby(): React.ReactElement {
   const effectiveNewGameName = newGameName.trim()
 
   useEffect(() => {
-    if (gameState?.id?.startsWith('solo-') && gameState.id === previousGameId) return
-    if (gameState?.id && activePlayerName !== '' && gameState.players[activePlayerName] && gameState.started) {
+    if (gameState?.id.startsWith('solo-') && gameState.id === previousGameId) return
+    if (gameState?.id && activePlayerName !== '' && Object.hasOwn(gameState.players, activePlayerName) && gameState.started) {
       useGameStore.getState().bindLocalPlayerToGame(gameState.id, activePlayerName)
       void navigate(`/game/${gameState.id}`)
     }
@@ -283,23 +288,24 @@ export function Lobby(): React.ReactElement {
             </div>
             {fastAuction && <p className="lobby-label">Bid for either faction. The first faction plays first. Each winner starts at 40 VP minus their own bid.</p>}
             <div className="lobby-levels">
-              {engineLevels.map(({ id: level, name, available }) => {
+              {engineLevels.map(({ id: level, name }) => {
                 return (
                   <button
                     key={level}
                     className="lobby-button lobby-button-secondary"
-                    disabled={!available || !isConnected || !trimmedPlayerName || joinedGameId !== null || startingLevel !== null}
+                    disabled={!isConnected || !trimmedPlayerName || joinedGameId !== null || startingLevel !== null}
                     onClick={() => { playEngine(level) }}
                   >
                     {name}
-                    <small>{available ? (startingLevel === level ? 'Starting…' : 'Play') : 'Coming soon'}</small>
+                    <small>{startingLevel === level ? 'Starting…' : 'Play'}</small>
                   </button>
                 )
               })}
             </div>
             <span className="lobby-label">
               {!trimmedPlayerName && 'Enter your name to play. '}
-              Expert uses 256 simulations per decision. Other levels use 128.
+              Master saves unused simulations from its 256 budget for harder decisions.
+              Expert uses a fixed 256. Other levels use 128.
               {' '}Solo moves are logged privately for debugging, not training.
             </span>
           </section>
@@ -500,10 +506,7 @@ export function Lobby(): React.ReactElement {
                   const isJoined = trimmedPlayerName !== '' && g.players.includes(trimmedPlayerName)
                   const isHost = trimmedPlayerName !== '' && g.host === trimmedPlayerName
                   const joinBlockedByOtherSeat = joinedGameId !== null && joinedGameId !== g.id
-                  const displayMapName =
-                    g.customMap?.name?.trim()
-                    || availableMaps.find((map) => map.id === g.mapId)?.name
-                    || (g.mapId === 'custom' ? 'Custom' : g.mapId)
+                  const displayMapName = mapName(g)
                   return (
                     <div key={g.id} className="lobby-game-card">
                       <div className="lobby-game-meta">
@@ -604,10 +607,7 @@ export function Lobby(): React.ReactElement {
               <div className="lobby-games">
                 {startedGames.map((g) => {
                   const isSeated = activePlayerName !== '' && g.players.includes(activePlayerName)
-                  const displayMapName =
-                    g.customMap?.name?.trim()
-                    || availableMaps.find((map) => map.id === g.mapId)?.name
-                    || (g.mapId === 'custom' ? 'Custom' : g.mapId)
+                  const displayMapName = mapName(g)
 
                   return (
                     <div key={g.id} className="lobby-game-card">

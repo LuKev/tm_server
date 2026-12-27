@@ -438,6 +438,9 @@ async fn cors(req: axum::extract::Request, next: axum::middleware::Next) -> Resp
 
 #[tokio::main]
 async fn main() -> std::io::Result<()> {
+    if std::env::args().nth(1).as_deref() == Some("--check-models") {
+        return solo::check_models().map_err(std::io::Error::other);
+    }
     let port = std::env::var("PORT").unwrap_or_else(|_| "8080".into());
     let addr = if let Some(number) = port.strip_prefix(':').filter(|s| !s.contains(':')) {
         format!("0.0.0.0:{number}")

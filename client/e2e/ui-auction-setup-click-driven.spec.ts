@@ -630,13 +630,12 @@ async function expectPhoneWidth(page: Page) {
 async function playSolo(page: Page, touch: boolean) {
   await page.goto('/')
   const section = page.getByRole('region', { name: 'Play against the engine' })
-  const level = section.getByRole('button', { name: /Expert/ })
+  const level = section.getByRole('button', { name: /Master/ })
   await expect(level).toBeDisabled()
   await page.getByTestId('lobby-player-name').fill('SoloPlayer')
-  for (const name of ['Apprentice', 'Good player', 'Strong player', 'Expert']) {
+  for (const name of ['Apprentice', 'Good player', 'Strong player', 'Expert', 'Master']) {
     await expect(section.getByRole('button', { name: new RegExp(name) })).toBeEnabled()
   }
-  await expect(section.getByRole('button', { name: /Master/ })).toBeDisabled()
   await section.getByLabel('First player').selectOption(touch ? 'human' : 'bot')
   await section.getByLabel('Your faction').selectOption('Darklings')
   await expect(section.getByLabel('Computer faction').locator('option[value="Alchemists"]')).toHaveJSProperty('disabled', true)
@@ -665,7 +664,8 @@ async function playSolo(page: Page, touch: boolean) {
     expect(initial.botSimulations).toBe(256)
     expect(initial.soloDebugCode).toMatch(/^[a-f0-9]{12}$/)
     await expect(page.getByText(`Debug code: ${String(initial.soloDebugCode)}`)).toBeVisible()
-    expect(initial.turnOrder).toEqual(touch ? ['SoloPlayer', 'Expert'] : ['Expert', 'SoloPlayer'])
+    expect(initial.botBanked).toBe(true)
+    expect(initial.turnOrder).toEqual(touch ? ['SoloPlayer', 'Master'] : ['Master', 'SoloPlayer'])
     await expect(page.getByTestId('player-summary-bar')).toContainText('Darklings')
     await expect(page.getByTestId('player-summary-bar')).toContainText('Witches')
     let state = initial

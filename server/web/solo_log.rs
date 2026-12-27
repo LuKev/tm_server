@@ -28,43 +28,46 @@ impl Journal {
 // Never serialize raw requests: they can include the private URL, player
 // identity, arbitrary client data, or fields added in a later protocol.
 pub fn request(p: &Value) -> Value {
-    let kind = match p["type"].as_str() {
-        Some(
-            k @ ("setup_dwelling"
-            | "setup_bonus_card"
-            | "set_player_options"
-            | "confirm_turn"
-            | "undo_turn"
-            | "solo_undo"
-            | "fast_auction_submit_bids"
-            | "finish_turn"
-            | "burn_power"
-            | "pass"
-            | "advance_shipping"
-            | "advance_digging"
-            | "accept_leech"
-            | "decline_leech"
-            | "select_favor_tile"
-            | "select_town_tile"
-            | "select_town_cult_top"
-            | "select_cultists_track"
-            | "darklings_ordination"
-            | "halflings_apply_spade"
-            | "halflings_build_dwelling"
-            | "halflings_skip_dwelling"
-            | "use_cult_spade"
-            | "discard_pending_spade"
-            | "conversion"
-            | "send_priest"
-            | "special_action_use"
-            | "power_bridge_place"
-            | "engineers_bridge"
-            | "power_action_claim"
-            | "upgrade_building"
-            | "transform_build"),
-        ) => k,
-        _ => "unknown",
-    };
+    let kind = p["type"]
+        .as_str()
+        .filter(|&k| {
+            matches!(
+                k,
+                "setup_dwelling"
+                    | "setup_bonus_card"
+                    | "set_player_options"
+                    | "confirm_turn"
+                    | "undo_turn"
+                    | "solo_undo"
+                    | "fast_auction_submit_bids"
+                    | "finish_turn"
+                    | "burn_power"
+                    | "pass"
+                    | "advance_shipping"
+                    | "advance_digging"
+                    | "accept_leech"
+                    | "decline_leech"
+                    | "select_favor_tile"
+                    | "select_town_tile"
+                    | "select_town_cult_top"
+                    | "select_cultists_track"
+                    | "darklings_ordination"
+                    | "halflings_apply_spade"
+                    | "halflings_build_dwelling"
+                    | "halflings_skip_dwelling"
+                    | "use_cult_spade"
+                    | "discard_pending_spade"
+                    | "conversion"
+                    | "send_priest"
+                    | "special_action_use"
+                    | "power_bridge_place"
+                    | "engineers_bridge"
+                    | "power_action_claim"
+                    | "upgrade_building"
+                    | "transform_build"
+            )
+        })
+        .unwrap_or("unknown");
     let mut params = json!({});
     if let Some(fields) = p["params"].as_object() {
         for (k, v) in fields {

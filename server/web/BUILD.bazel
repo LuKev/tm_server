@@ -16,7 +16,7 @@ rust_binary(
     name = "server",
     visibility = ["//cmd/server:__pkg__", "//cmd/verify_faction:__pkg__", "//:__pkg__"],
     srcs = ["main.rs", "solo.rs", "solo_log.rs"],
-    data = glob(["models/*.play"]),
+    data = glob(["models/*.play"], allow_empty = True),
     edition = "2021",
     deps = [
         "//core:tm_core",
@@ -45,7 +45,7 @@ rust_binary(
 rust_test(
     name = "web_test",
     crate = ":server",
-    data = glob(["models/*.play"]),
+    data = glob(["models/*.play"], allow_empty = True),
 )
 
 rust_binary(

@@ -1,6 +1,6 @@
 use super::{message, Result};
 use crate::solo_log::{self, Journal};
-use engine::native::reinforce::Policy;
+use engine::native::{reinforce::Policy, BankedPlayer};
 use protocol::table::Solo;
 use serde_json::{json, Value};
 use std::{
@@ -23,36 +23,55 @@ struct Level {
     id: u64,
     name: &'static str,
     simulations: u32,
+    banked: bool,
     frame: &'static str,
 }
 
 // Play export frame IDs, not filenames supplied by the client.
-const LEVELS: [Level; 4] = [
+const LEVELS: [Level; 5] = [
     Level {
         id: 1200,
         name: "Apprentice",
+        banked: false,
         simulations: 128,
         frame: "60df2eff7270e862dcab313f00732f518da262c7a474b4a87d3317214c88fe10",
     },
     Level {
         id: 1400,
         name: "Good player",
+        banked: false,
         simulations: 128,
         frame: "ff57ae02e01dfe1775f198eb27de6ea1e538cf3c6e63809f520d25457be7da37",
     },
     Level {
         id: 1500,
         name: "Strong player",
+        banked: false,
         simulations: 128,
         frame: "e4dd9152ebf039e326c936ab8a87f2d4476232e2980490479bf5bdc1831150fc",
     },
     Level {
         id: 1600,
         name: "Expert",
+        banked: false,
         simulations: 256,
         frame: "9097695bd99dcb47de082afc51e5fcdcea7045e1189f49cd5c43229489981ce4",
     },
+    Level {
+        id: 1700,
+        name: "Master",
+        banked: true,
+        simulations: 256,
+        frame: "df9ddee4c8ad7e4e99c28b273a348542ad848c3ef473674998f4775e63079a1c",
+    },
 ];
+
+pub fn check_models() -> Result<()> {
+    for level in &LEVELS {
+        model(level.id)?;
+    }
+    Ok(())
+}
 
 fn model(level: u64) -> Result<(&'static Level, &'static Policy)> {
     static MODELS: [OnceLock<Result<Policy>>; LEVELS.len()] =
@@ -64,14 +83,10 @@ fn model(level: u64) -> Result<(&'static Level, &'static Policy)> {
     let policy = MODELS[i]
         .get_or_init(|| {
             let path = format!("web/models/{level}.play");
-            let (policy, id) = Policy::load(Path::new(&path)).map_err(|err| {
+            Policy::load_pinned(Path::new(&path), LEVELS[i].frame).map_err(|err| {
                 eprintln!("Cannot load {path}: {err}");
                 "Engine checkpoint unavailable."
-            })?;
-            if id.iter().map(|b| format!("{b:02x}")).collect::<String>() != LEVELS[i].frame {
-                return Err("Engine checkpoint mismatch.");
-            }
-            Ok(policy)
+            })
         })
         .as_ref()
         .map_err(|&e| e)?;
@@ -111,7 +126,8 @@ fn auction_bids(model: &Policy, start: &NativePosition, rng: &mut Random) -> Res
 struct Game {
     table: Solo,
     policy: &'static Policy,
-    simulations: u32,
+    config: &'static Level,
+    bank: Option<BankedPlayer<'static>>,
     rng: Random,
     log: Journal,
 }
@@ -119,13 +135,28 @@ struct Game {
 impl Game {
     fn advance(&mut self) -> Result<()> {
         while let Some(pos) = self.table.position()? {
-            let plan = self
-                .policy
-                .choose_plan(&pos, self.simulations, self.rng.next_u64(), &|| false)
-                .map_err(|err| {
-                    eprintln!("Engine search failed: {err}");
-                    "Engine search failed."
-                })?;
+            let budget = self.config.simulations;
+            let seed = self.rng.next_u64();
+            let plan = if self.config.banked {
+                // Auctions assign seats after game creation.
+                if self.bank.is_none() {
+                    self.bank = Some(
+                        BankedPlayer::new(self.policy, pos.decision_owner(), budget)
+                            .map_err(|_| "Invalid search budget.")?,
+                    );
+                }
+                self.bank
+                    .as_mut()
+                    .unwrap()
+                    .step(&pos, seed)
+                    .map(|d| d.moves)
+            } else {
+                self.policy.choose_plan(&pos, budget, seed, &|| false)
+            }
+            .map_err(|err| {
+                eprintln!("Engine search failed: {err}");
+                "Engine search failed."
+            })?;
             if plan.is_empty() {
                 return Err("Engine had no move.");
             }
@@ -141,9 +172,11 @@ impl Game {
 
 // Private capability URLs never enter public lobby broadcasts. An idle game
 // can be resumed by refreshing the page, until expiry or a server restart.
+type SharedGame = Arc<Mutex<Game>>;
+
 #[derive(Default)]
 pub struct Games {
-    entries: Mutex<HashMap<String, (Instant, Arc<Mutex<Game>>)>>,
+    entries: Mutex<HashMap<String, (Instant, SharedGame)>>,
 }
 
 fn game_id(p: &Value) -> &str {
@@ -158,7 +191,7 @@ pub fn handles(req: &Value) -> bool {
 }
 
 impl Games {
-    fn create(&self, p: &Value) -> Result<(String, Arc<Mutex<Game>>)> {
+    fn create(&self, p: &Value) -> Result<(String, SharedGame)> {
         let level = p["level"].as_u64().ok_or("Choose an engine level.")?;
         let (config, policy) = model(level)?;
         let name = config.name;
@@ -190,7 +223,17 @@ impl Games {
             None
         };
         let mut entries = self.entries.lock().unwrap();
-        entries.retain(|_, (last, _)| last.elapsed() < IDLE_LIMIT);
+        entries.retain(|_, (last, game)| {
+            let idle = last.elapsed();
+            if idle > Duration::from_secs(300) {
+                if let Ok(mut g) = game.try_lock() {
+                    if let Some(bank) = &mut g.bank {
+                        bank.clear_tree();
+                    }
+                }
+            }
+            idle < IDLE_LIMIT
+        });
         if entries.len() >= 512 {
             return Err("Solo games are full. Please try again later.");
         }
@@ -198,13 +241,14 @@ impl Games {
         let initial = table.snapshot();
         log.record(json!({"event":"start","version":4,"seed":seed.to_string(),
             "options":table.replay_setup(&options),"bot":name,"simulations":config.simulations,
-            "frame":config.frame,"sealed":sealed,
+            "frame":config.frame,"banked":config.banked,"sealed":sealed,
             "humanFirst":initial["turnOrder"][0]==human,
             "factions":[initial["players"][human]["faction"],initial["players"][name]["faction"]]}));
         let game = Arc::new(Mutex::new(Game {
             table,
             policy,
-            simulations: config.simulations,
+            config,
+            bank: None,
             rng,
             log,
         }));
@@ -238,6 +282,11 @@ impl Games {
                 let mut row = json!({"event":"human","request":solo_log::request(p)});
                 match result {
                     Ok((revision, duplicate)) => {
+                        if !duplicate
+                            && matches!(p["type"].as_str(), Some("solo_undo" | "undo_turn"))
+                        {
+                            game.bank = None;
+                        }
                         row["revision"] = json!(revision);
                         row["duplicate"] = json!(duplicate);
                     }
@@ -257,9 +306,11 @@ impl Games {
         }
         let result = game.advance();
         let mut snapshot = game.table.snapshot();
-        snapshot["botSimulations"] = json!(game.simulations);
+        snapshot["botSimulations"] = json!(game.config.simulations);
+        snapshot["botBanked"] = json!(game.config.banked);
         snapshot["soloDebugCode"] = json!(game.log.code);
         if snapshot["finished"] == true && !game.log.finished {
+            game.bank = None;
             let human = game.table.human();
             let vp = |n: &str| &snapshot["finalScoring"][n]["totalVp"];
             let bot = game.table.bot();
@@ -318,7 +369,7 @@ mod tests {
     #[test]
     fn only_the_human_can_reconnect_and_retry() {
         let games = Games::default();
-        for level in [1601, 1700, 0] {
+        for level in [1601, 1800, 0] {
             assert!(model(level).is_err());
         }
         let (id, _) = games
@@ -381,14 +432,50 @@ mod tests {
     }
 
     #[test]
+    fn master_undo_only_resets_search_on_a_committed_takeback() {
+        let games = Games::default();
+        let (id, _) = games.handle(&json!({"type":"create_solo","payload":{
+            "creator":"A","level":1700,"first":"human","humanFaction":"Darklings","botFaction":"Giants"
+        }}), None).unwrap();
+        let game = games.entries.lock().unwrap()[&id].1.clone();
+        let play = |kind, revision| {
+            games
+                .handle(
+                    &json!({"type":"perform_action","payload":{
+                        "gameID":id,"type":kind,"expectedRevision":revision,
+                        "params":{"hex":{"q":7,"r":0}}
+                    }}),
+                    Some(&id),
+                )
+                .unwrap()
+        };
+        play("setup_dwelling", 0);
+        assert!(game.lock().unwrap().bank.is_some());
+        let (_, frames) = play("solo_undo", 2);
+        assert!(frames[0].contains("revision_mismatch"));
+        assert!(game.lock().unwrap().bank.is_some());
+        let (_, frames) = play("solo_undo", 3);
+        assert!(frames[0].contains("action_accepted"));
+        assert!(game.lock().unwrap().bank.is_none());
+    }
+
+    #[test]
     fn every_level_plays_from_setup_to_final_scoring() {
-        for (level, budget) in [(1200, 128), (1400, 128), (1500, 128), (1600, 256)] {
+        for (level, budget) in [
+            (1200, 128),
+            (1400, 128),
+            (1500, 128),
+            (1600, 256),
+            (1700, 256),
+        ] {
             let (config, policy) = model(level).unwrap();
             assert_eq!(config.simulations, budget);
             let mut game = Game {
-                table: Solo::new("solo-test".into(), "A", config.name, level, &Value::Null).unwrap(),
+                table: Solo::new("solo-test".into(), "A", config.name, level, &Value::Null)
+                    .unwrap(),
                 policy,
-                simulations: config.simulations,
+                config,
+                bank: None,
                 rng: Random(42),
                 log: Journal::new("test".into()),
             };
@@ -458,6 +545,7 @@ mod tests {
             }
             let state = game.table.snapshot();
             assert_eq!(state["round"]["round"], 6);
+            assert_eq!(game.bank.is_some(), level == 1700);
             assert_eq!(state["finished"], true);
         }
     }

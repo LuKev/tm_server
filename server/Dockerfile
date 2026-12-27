@@ -19,7 +19,8 @@ FROM debian:bookworm-slim
 WORKDIR /app
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /out ./out
-COPY --from=build /src/web/models ./web/models
+COPY --from=build /src/web/models/*.play ./web/models/
 RUN mkdir scripts && chown nobody:nogroup scripts
 USER nobody
+RUN ./out --check-models
 CMD ["./out"]

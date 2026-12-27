@@ -13,14 +13,27 @@ server target's inputs.
 
 Pushing to `main` deploys the client, not the server. Keep Railway's
 GitHub autodeploy disabled for the backend. A Git checkout lacks the
-private play exports required by Bazel and the Docker image.
+private play exports required by the solo integration tests and Docker
+image. Building the binary alone does not require the exports.
 
 Release the backend with a private Railway CLI upload that preserves
-the `/server` root and includes the four `server/web/models/*.play`
+the `/server` root and includes the five `server/web/models/*.play`
 files pinned in [solo.rs](../server/web/solo.rs). Never commit the
 exports or put them in the client. For coordinated changes, deploy a
 backward-compatible server first, then push the client. Check `/health`
 and a solo game after replacing the server.
+
+From `server/`, run `bazel build -c opt //cmd/server:server` and
+`bazel-bin/web/server --check-models`. The image runs the same check
+as its unprivileged runtime user. It fails if an export is unreadable,
+corrupt or from the wrong checkpoint.
+
+Level numbers are protocol IDs, not ratings. Apprentice, Good player
+and Strong player use 128 simulations. Expert uses a fixed 256. Master
+uses [G1 Q A](terra-mystica-position-search.md) with a deposit of 256
+per nonforced decision and a maximum spend of 512. Each game keeps its
+own search state. Undo discards that state and its saved budget. Idle
+games may lose cached nodes but retain their budget.
 
 To test the deployment image from `server/` run
 
