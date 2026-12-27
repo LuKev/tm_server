@@ -5,6 +5,8 @@ use super::*;
 use crate::native::payments;
 use crate::search::Evaluation;
 mod links;
+mod supervised;
+pub use supervised::{SearchStudent, StudentMetrics};
 
 #[cfg(any(target_os = "macos", all(target_os = "linux", feature = "openblas")))]
 use crate::network::accelerate::gemm;
@@ -50,19 +52,108 @@ pub(super) const SPATIAL_SIZE: usize = BOARD_SIZE + 8 * CONTEXT_ROWS * EMBED;
 pub(super) const LINK_SIZE: usize = SPATIAL_SIZE + links::ROWS * EMBED;
 pub(super) struct Network(Vec<f32>);
 
+/// Only the state projections and scalar value readout of a spatial model.
+/// Move features, logits, local action projections and optimizer state are absent.
+pub struct ValueTower(Vec<f32>);
+
+impl Policy {
+    /// Static value, pre-tanh logit, then activations for offline readout fitting.
+    pub fn frozen_row(&self, p: &NativePosition) -> Result<Vec<f32>, String> {
+        let mut buf = Activations::default();
+        let s = self
+            .dense
+            .as_ref()
+            .ok_or("need dense policy")?
+            .state(p, &mut buf)?;
+        let raw = value(self, &s, &buf.heads);
+        let logit =
+            s.active().map(|(i, x)| self.weights[i] * x).sum::<f64>() + f64::from(buf.heads[EMBED]);
+        let mut row = vec![raw as f32, logit as f32];
+        row.extend(buf.inputs);
+        row.extend(buf.first);
+        row.extend(buf.second);
+        assert_eq!(row.len(), 822);
+        Ok(row)
+    }
+
+    pub fn value_tower(&self) -> Result<ValueTower, String> {
+        let w = &self.dense.as_ref().ok_or("need dense policy")?.0;
+        let board = CONTEXT_ROWS * BOARD_WIDTH;
+        if w.len() < BOARD_START + board {
+            return Err("need board projection".into());
+        }
+        let mut v: Vec<_> = self.weights[super::SIZE..WITH_VALUE]
+            .iter()
+            .map(|x| *x as f32)
+            .collect();
+        v.extend(&w[..OUTPUT]);
+        v.extend(w[OUTPUT..TABLE].chunks_exact(HEAD).map(|row| row[EMBED]));
+        v.extend(&w[BOARD_START..BOARD_START + board]);
+        ValueTower::new(v)
+    }
+}
+
+impl ValueTower {
+    pub const LEN: usize = 8 * VALUE + OUTPUT + WIDTH + CONTEXT_ROWS * BOARD_WIDTH;
+    pub fn new(w: Vec<f32>) -> Result<Self, String> {
+        if w.len() != Self::LEN || w.iter().any(|v| !v.is_finite()) {
+            return Err("invalid value tower".into());
+        }
+        Ok(Self(w))
+    }
+    pub fn parameters(&self) -> &[f32] {
+        &self.0
+    }
+
+    pub fn logit(&self, p: &NativePosition) -> Result<f32, String> {
+        let (bits, global) = features::encode_bits(p);
+        let counts = State::building_counts(&bits);
+        let state = State::from_globals(p, &global, counts);
+        let tile = p.schedule().tiles()[state.round.saturating_sub(1)] as usize;
+        let mut x = Vec::with_capacity(INPUT);
+        x.push(1.);
+        x.extend(global);
+        x.extend(counts.map(|n| n / 4.));
+        x.extend((0..9).map(|i| f32::from(i == tile)));
+        let (linear, w) = self.0.split_at(8 * VALUE);
+        let board = Board::encode(&bits, false);
+        let mut a = Vec::with_capacity(WIDTH);
+        let mut b = Vec::with_capacity(WIDTH);
+        forward(
+            &x,
+            &w[..SECOND],
+            &mut a,
+            WIDTH,
+            Some((&board, &w[OUTPUT + WIDTH..])),
+        );
+        forward(&a, &w[SECOND..OUTPUT], &mut b, WIDTH, None);
+        let hidden = b
+            .iter()
+            .zip(&w[OUTPUT..OUTPUT + WIDTH])
+            .map(|(x, y)| x * y)
+            .sum::<f32>();
+        let residual = state
+            .active()
+            .map(|(i, x)| x * f64::from(linear[i - super::SIZE]))
+            .sum::<f64>();
+        Ok((f64::from(hidden) + residual) as f32)
+    }
+}
+
 fn move_class(b: &[u8; 16]) -> usize {
     CLASS_STARTS[usize::from(b[1])] + usize::from(b[2].min(16))
 }
 
 fn keys(a: Move) -> impl Iterator<Item = usize> {
-    let b = a.bytes();
+    key_indices(a.bytes(), features::hexes(a)[0])
+}
+
+fn key_indices(b: [u8; 16], first: Option<crate::board::Hex>) -> impl Iterator<Item = usize> {
     let tag = usize::from(b[1]);
     let class = move_class(&b);
     let amount = matches!(tag, 2 | 3)
         .then(|| CLASSES + 36 + u32::from_le_bytes(b[5..9].try_into().unwrap()).min(31) as usize);
-    let cell = features::hexes(a)[0]
-        .and_then(features::index)
-        .map(|i| CLASSES + 68 + i);
+    let cell = first.and_then(features::index).map(|i| CLASSES + 68 + i);
     [
         Some(class),
         Some(CLASSES + usize::from(b[3])),
@@ -93,23 +184,17 @@ struct Board {
 }
 
 impl Board {
-    fn encode(spatial: &[f32], local: bool) -> Self {
-        let offsets: Vec<_> = spatial[features::CELLS..]
-            .iter()
-            .enumerate()
-            .filter(|(_, x)| **x != 0.)
-            .map(|(i, _)| i * BOARD_WIDTH)
-            .collect();
-        let scale = (offsets.len().max(1) as f32).sqrt().recip();
-        let planes = local.then(|| {
-            const { assert!(features::PLANES - 1 <= 64) };
-            let mut bits = Box::new([0u64; features::CELLS]);
-            for &offset in &offsets {
-                let index = offset / BOARD_WIDTH;
-                bits[index % features::CELLS] |= 1 << (index / features::CELLS);
+    fn encode(spatial: &features::BoardBits, local: bool) -> Self {
+        const { assert!(features::PLANES - 1 <= 64) };
+        let mut offsets = Vec::with_capacity(2 * features::CELLS);
+        let mut planes = local.then(|| Box::new([0u64; features::CELLS]));
+        spatial.active(|plane, cell| {
+            offsets.push(((plane - 1) * features::CELLS + cell) * BOARD_WIDTH);
+            if let Some(bits) = &mut planes {
+                bits[cell] |= 1 << (plane - 1);
             }
-            bits
         });
+        let scale = (offsets.len().max(1) as f32).sqrt().recip();
         Self {
             offsets,
             scale,
@@ -150,15 +235,21 @@ struct Neighborhood {
 
 impl Neighborhood {
     fn gather(board: Option<&Board>, action: Move) -> Self {
+        let mut result = Self::default();
+        result.update(board, features::hexes(action));
+        result
+    }
+
+    fn update(&mut self, board: Option<&Board>, targets: [Option<crate::board::Hex>; 2]) {
+        self.offsets.clear();
         let Some(planes) = board.and_then(|b| b.planes.as_deref()) else {
-            return Self::default();
+            return;
         };
-        let mut offsets = Vec::new();
-        let mut push = |slot: usize, h| {
-            let Some(cell) = features::index(h) else {
+        let offsets = &mut self.offsets;
+        let mut push = |slot: usize, cell: usize| {
+            let Some(mut bits) = planes.get(cell).copied() else {
                 return;
             };
-            let mut bits = planes[cell];
             while bits != 0 {
                 let plane = bits.trailing_zeros() as usize;
                 let index = slot * CONTEXT_ROWS + plane * features::CELLS + cell;
@@ -166,23 +257,22 @@ impl Neighborhood {
                 bits &= bits - 1;
             }
         };
-        let [first, second] = features::hexes(action);
+        let [first, second] = targets;
         if let Some(h) = first {
-            push(0, h);
-            for (dir, neighbor) in h.neighbors().enumerate() {
-                push(dir + 1, neighbor);
+            for (dir, cell) in features::neighborhood(h).into_iter().enumerate() {
+                push(dir, cell as usize);
             }
         }
-        if let Some(h) = second {
-            push(7, h);
+        if let Some(cell) = second.and_then(features::index) {
+            push(7, cell);
         }
         let scale = (offsets.len().max(1) as f32).sqrt().recip();
         // Keep the original normalization: zero-initialized link embeddings
         // must not change any logit when branching from a spatial actor.
         if let (Some(h), Some(links)) = (first, board.and_then(|b| b.links.as_deref())) {
-            links.gather(h, planes, &mut offsets);
+            links.gather(h, planes, offsets);
         }
-        Self { offsets, scale }
+        self.scale = scale;
     }
 }
 
@@ -258,18 +348,17 @@ impl Network {
     }
 
     fn state(&self, p: &NativePosition, buf: &mut Activations) -> Result<State, String> {
-        let x = features::encode(p, &[])?;
-        let counts = State::building_counts(&x);
-        let state = State::from_features(p, &x, counts);
+        let (bits, global) = features::encode_bits(p);
+        let counts = State::building_counts(&bits);
+        let state = State::from_globals(p, &global, counts);
         let turn = buf.inputs.len() / INPUT;
         buf.inputs.push(1.);
-        buf.inputs.extend(x.global);
+        buf.inputs.extend(global);
         buf.inputs.extend(counts.map(|count| count / 4.));
         let tile = p.schedule().tiles()[state.round.saturating_sub(1)] as usize;
         buf.inputs.extend((0..9).map(|i| f32::from(i == tile)));
         if self.0.len() > BOARD_START {
-            let mut board =
-                Board::encode(&x.spatial, self.0.len() >= SPATIAL_SIZE - WITH_INVENTORY);
+            let mut board = Board::encode(&bits, self.0.len() >= SPATIAL_SIZE - WITH_INVENTORY);
             if self.0.len() == LINK_SIZE - WITH_INVENTORY {
                 board.links = Some(Box::new(links::Links::encode(p)));
             }
@@ -293,8 +382,11 @@ impl Network {
     }
 
     fn embedding(&self, a: Move, local: &Neighborhood) -> [f32; EMBED] {
+        self.embed_keys(keys(a), local)
+    }
+    fn embed_keys(&self, keys: impl Iterator<Item = usize>, local: &Neighborhood) -> [f32; EMBED] {
         let mut e = [0.; EMBED];
-        for k in keys(a) {
+        for k in keys {
             let i = TABLE + k * EMBED;
             for (d, &x) in e.iter_mut().zip(&self.0[i..i + EMBED]) {
                 *d += x;
@@ -329,13 +421,36 @@ impl Network {
         moves: &[Move],
         zero: bool,
     ) -> Result<Evaluation, String> {
-        let mut buf = Activations::default();
+        let mut buf = Activations {
+            inputs: Vec::with_capacity(INPUT),
+            board: Vec::with_capacity(1),
+            ..Activations::default()
+        };
         let state = self.state(p, &mut buf)?;
-        let rows: Vec<_> = moves.iter().map(|&a| row(p, a, Recipe::Faction)).collect();
-        let logits = self
-            .scores(model, &rows, moves, &buf)
-            .into_iter()
-            .map(|x| x as f32)
+        // The optimizer needs feature indices for backpropagation, but the
+        // search only needs their sum. Reuse the gathered board for every move.
+        let board = buf.board.first();
+        let planes = board.and_then(|b| b.planes.as_deref());
+        let mut local = Neighborhood::default();
+        let mut last = None;
+        let observer = p.decision_owner();
+        let logits = moves
+            .iter()
+            .map(|&a| {
+                let mut linear = 0.;
+                let b = a.bytes();
+                let targets = features::hexes(a);
+                row_indices(p, observer, b, targets, Recipe::Faction, planes, |i| {
+                    linear += model.weights[i]
+                });
+                if last != Some(targets) {
+                    local.update(board, targets);
+                    last = Some(targets);
+                }
+                let e = self.embed_keys(key_indices(b, targets[0]), &local);
+                let dot = e.iter().zip(&buf.heads).map(|(x, h)| x * h).sum::<f32>();
+                (linear + f64::from(dot)) as f32
+            })
             .collect();
         Ok(Evaluation {
             logits,
@@ -355,6 +470,7 @@ fn value(p: &Policy, state: &State, head: &[f32]) -> f64 {
 struct Decision {
     state: State,
     owner: Player,
+    groups: payments::PaymentGroups,
     moves: Vec<Move>,
     rows: Vec<Row>,
     probs: Vec<f64>,
@@ -419,11 +535,16 @@ impl Recipe {
         }
     }
 
-    fn training_probs(self, moves: &[Move], mut logits: Vec<f64>) -> Vec<f64> {
-        for (logit, split) in logits.iter_mut().zip(payments::log_multiplicity(moves)) {
-            *logit = *logit / self.training_temperature() - f64::from(split);
+    fn training_probs(
+        self,
+        groups: &payments::PaymentGroups,
+        moves: &[Move],
+        mut logits: Vec<f64>,
+    ) -> Vec<f64> {
+        for logit in &mut logits {
+            *logit /= self.training_temperature();
         }
-        Policy::softmax(logits)
+        Policy::softmax(groups.logits(moves, logits))
     }
 }
 
@@ -527,8 +648,6 @@ impl Network {
         preference: Option<f64>,
         grad: &mut [f64],
     ) {
-        let mut dh = vec![0.; buf.heads.len()];
-        let mut dw = vec![0.; BOARD_START];
         let regularization = if policy.recipe.is_paired()
             || matches!(
                 policy.recipe,
@@ -538,31 +657,54 @@ impl Network {
         } else {
             0.
         };
-        for (turn, ((step, h), delta)) in history
+        let samples = history
             .iter()
+            .zip(buf.heads.chunks_exact(HEAD))
+            .map(|(step, h)| {
+                let target = if step.owner == Player::First {
+                    result
+                } else {
+                    -result
+                };
+                let advantage = target - value(policy, &step.state, h);
+                let actor_return =
+                    preference.map_or(
+                        advantage,
+                        |r| if step.owner == Player::First { r } else { -r },
+                    );
+                let ds = step.derivative(actor_return, policy.recipe, regularization);
+                let mut ds = step.groups.backward(&step.probs, ds);
+                for d in &mut ds {
+                    *d /= policy.recipe.training_temperature();
+                }
+                (&step.state, &step.moves[..], &step.rows[..], advantage, ds)
+            });
+        self.backprop(buf, samples, grad);
+    }
+
+    // The loss supplies ascent directions for the scalar pre-tanh output
+    // and each ungrouped move score. Only the chain rule is shared.
+    fn backprop<'a>(
+        &self,
+        buf: &Activations,
+        samples: impl ExactSizeIterator<Item = (&'a State, &'a [Move], &'a [Row], f64, Vec<f64>)>,
+        grad: &mut [f64],
+    ) {
+        let m = samples.len();
+        assert_eq!(m * HEAD, buf.heads.len());
+        let mut dh = vec![0.; buf.heads.len()];
+        let mut dw = vec![0.; BOARD_START];
+        for (turn, (((state, moves, rows, dv, ds), h), delta)) in samples
             .zip(buf.heads.chunks_exact(HEAD))
             .zip(dh.chunks_exact_mut(HEAD))
             .enumerate()
         {
-            let target = if step.owner == Player::First {
-                result
-            } else {
-                -result
-            };
-            let advantage = target - value(policy, &step.state, h);
-            for (i, x) in step.state.active() {
-                grad[i] += advantage * x;
+            for (i, x) in state.active() {
+                grad[i] += dv * x;
             }
-            delta[EMBED] = advantage as f32;
-            let actor_return =
-                preference.map_or(
-                    advantage,
-                    |r| if step.owner == Player::First { r } else { -r },
-                );
-            let ds = step.derivative(actor_return, policy.recipe, regularization);
-            for ((&a, r), d) in step.moves.iter().zip(&step.rows).zip(ds) {
-                // Both the log probability and regularizer use the sampled softmax.
-                let d = d / policy.recipe.training_temperature();
+            delta[EMBED] = dv as f32;
+            debug_assert_eq!(moves.len(), ds.len());
+            for ((&a, r), d) in moves.iter().zip(rows).zip(ds) {
                 if d == 0. {
                     continue;
                 }
@@ -587,7 +729,6 @@ impl Network {
                 }
             }
         }
-        let m = history.len();
         let db = backward(
             &buf.second,
             &self.0[OUTPUT..TABLE],
@@ -715,8 +856,8 @@ impl Network {
                 });
             }
             let plans = payments::ordered(&pos);
-            let moves: Vec<_> = plans.iter().map(|p| p.action).collect();
-            if moves.is_empty() || moves.len() > usize::from(u16::MAX) {
+            let (moves, groups) = payments::PaymentGroups::rows(&plans);
+            if plans.is_empty() || plans.len() > usize::from(u16::MAX) {
                 return Err("invalid policy action count".into());
             }
             let rows: Vec<_> = moves
@@ -731,9 +872,9 @@ impl Network {
             }
             // The bias is independent of the weights. Store the conditional
             // softmax for the gradient, not the unperturbed evaluation policy.
-            let probs = policy.recipe.training_probs(&moves, logits);
+            let probs = policy.recipe.training_probs(&groups, &moves, logits);
             let visits = if policy.recipe == Recipe::Guided
-                && moves.len() > 1
+                && plans.len() > 1
                 && search_rng.index(16) == 0
             {
                 let improved = teacher(&pos, policy, &plans, search_rng.next_u64())?;
@@ -767,6 +908,7 @@ impl Network {
             history.push(Decision {
                 state,
                 owner,
+                groups,
                 moves,
                 rows,
                 probs,
@@ -789,14 +931,16 @@ impl Played {
         buf.heads.clear();
         for (turn, d) in self.history.iter_mut().enumerate() {
             net.activate(buf, turn);
-            let now = policy
-                .recipe
-                .training_probs(&d.moves, net.scores(policy, &d.rows, &d.moves, buf));
+            let now = policy.recipe.training_probs(
+                &d.groups,
+                &d.moves,
+                net.scores(policy, &d.rows, &d.moves, buf),
+            );
             let ratio = now[d.chosen] / d.probs[d.chosen];
             if !ratio.is_finite() || ratio <= 0. {
                 return Err("invalid replay ratio".into());
             }
-            if d.moves.len() > 1 {
+            if d.probs.len() > 1 {
                 stats.replayed += 1;
                 stats.clipped += u64::from(!(0.8..=1.2).contains(&ratio));
                 stats.replay_kl += ratio - 1. - ratio.ln();
@@ -893,6 +1037,54 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sparse_move_scores_match_training_rows_through_play() {
+        let mut policy = Policy::initial(44, 2, 0.0025, ZERO, Recipe::Spatial).unwrap();
+        policy.update(&mut vec![], &mut Stats::default()).unwrap();
+        let net = policy.dense.as_ref().unwrap();
+        for seed in [44, 55] {
+            let mut p = Start::sample_for(seed, crate::rounds::SetupProfile::Competitive)
+                .position()
+                .unwrap();
+            let mut rng = Random(seed);
+            for _ in 0..512 {
+                if p.outcome(Player::First).is_some() {
+                    break;
+                }
+                let moves = p.legal_actions();
+                let mut buf = Activations::default();
+                net.state(&p, &mut buf).unwrap();
+                let planes = buf.board[0].planes.as_deref().unwrap();
+                let rows: Vec<_> = moves
+                    .iter()
+                    .map(|&a| {
+                        let expected = row(&p, a, Recipe::Faction);
+                        let mut actual = Vec::new();
+                        row_indices(
+                            &p,
+                            p.decision_owner(),
+                            a.bytes(),
+                            features::hexes(a),
+                            Recipe::Faction,
+                            Some(planes),
+                            |i| actual.push(i),
+                        );
+                        assert_eq!(actual, expected);
+                        expected
+                    })
+                    .collect();
+                let expected = net.scores(&policy, &rows, &moves, &buf);
+                let actual = net.evaluate(&policy, &p, &moves, false).unwrap();
+                assert_eq!(
+                    actual.logits,
+                    expected.iter().map(|&x| x as f32).collect::<Vec<_>>()
+                );
+                p.apply(&moves[rng.index(moves.len())]).unwrap();
+            }
+            assert!(p.outcome(Player::First).is_some());
+        }
+    }
+
+    #[test]
     fn clipped_surrogate_matches_finite_differences_in_both_directions() {
         for a in [-1.0_f64, 0., 1.] {
             for ratio in [0.3_f64, 0.9, 1., 1.1, 1.8] {
@@ -949,9 +1141,9 @@ mod tests {
             setup::Faction,
         };
         let policy = Policy::initial(44, 2, 0.0025, ZERO, Recipe::Margin).unwrap();
-        let start = (0..100)
+        let start = (0..1000)
             .map(|s| Start::sample_for(s, policy.profile()))
-            .find(|s| s.factions[0] == Faction::Alchemists)
+            .find(|s| s.factions[0] == Faction::Alchemists && s.factions[1] == Faction::Giants)
             .unwrap();
         let mut tape = vec![];
         let game = policy
@@ -969,7 +1161,7 @@ mod tests {
         let mut bundled = false;
         for step in &game.history {
             let root = policy.search_plans(&pos, 0, 0, &|| false).unwrap();
-            assert_eq!(root.choices.len(), step.moves.len());
+            assert_eq!(root.choices.len(), step.probs.len());
             for (i, edge) in root.choices.iter().enumerate() {
                 assert_eq!(edge.action.action, step.moves[i]);
                 assert!((f64::from(edge.prior) - step.probs[i]).abs() < 1e-6);
@@ -1045,10 +1237,12 @@ mod tests {
         for step in game.history {
             let raw = p.evaluate(&pos, &step.moves, false).unwrap();
             let mut logits: Vec<_> = raw.logits.into_iter().map(f64::from).collect();
-            let clean = p.recipe.training_probs(&step.moves, logits.clone());
+            let clean = p
+                .recipe
+                .training_probs(&step.groups, &step.moves, logits.clone());
             let seat = pos.decision_owner();
             noise.add(seat, &step.moves, &mut logits);
-            let expected = p.recipe.training_probs(&step.moves, logits);
+            let expected = p.recipe.training_probs(&step.groups, &step.moves, logits);
             let mut draw = rng.unit();
             for (i, &prob) in step.probs.iter().enumerate() {
                 assert!((prob - expected[i]).abs() < 1e-6);
@@ -1154,7 +1348,7 @@ mod tests {
             let state = net.state(&p, &mut activations).unwrap();
             let owner = p.decision_owner();
             let plans = payments::ordered(&p);
-            let moves: Vec<_> = plans.iter().map(|p| p.action).collect();
+            let (moves, groups) = payments::PaymentGroups::rows(&plans);
             let visits = if recipe == Recipe::Guided && ply % 2 == 0 {
                 let visits = teacher(&p, &actor, &plans, 99).unwrap();
                 assert_eq!(visits.iter().sum::<f64>(), 1.);
@@ -1167,9 +1361,9 @@ mod tests {
             if let Some(bias) = &bias {
                 bias.add(owner, &moves, &mut logits);
             }
-            let probs = recipe.training_probs(&moves, logits);
+            let probs = recipe.training_probs(&groups, &moves, logits);
             let head = &activations.heads[activations.heads.len() - HEAD..];
-            let chosen = rng.index(moves.len());
+            let chosen = rng.index(plans.len());
             let target = if owner == Player::First { 1. } else { -1. };
             advantages.push(if recipe.is_paired() {
                 preference * target
@@ -1181,6 +1375,7 @@ mod tests {
             history.push(Decision {
                 state,
                 owner,
+                groups,
                 moves,
                 rows,
                 probs,
@@ -1210,17 +1405,19 @@ mod tests {
                     let y = a.evaluate(pos, &d.moves, false).unwrap();
                     let temperature = if recipe == Recipe::Tempered { 1.5 } else { 1. };
                     let probs = Policy::softmax(
-                        y.logits
-                            .into_iter()
-                            .zip(&d.moves)
-                            .map(|(x, a)| {
-                                let shift = bias
-                                    .as_ref()
-                                    .map_or(0., |b| b.0[d.owner.index()][move_class(&a.bytes())]);
-                                let copies = d.moves.iter().filter(|&other| other == a).count();
-                                (f64::from(x) + shift) / temperature - (copies as f64).ln()
-                            })
-                            .collect(),
+                        d.groups.logits(
+                            &d.moves,
+                            y.logits
+                                .into_iter()
+                                .zip(&d.moves)
+                                .map(|(x, a)| {
+                                    let shift = bias.as_ref().map_or(0., |b| {
+                                        b.0[d.owner.index()][move_class(&a.bytes())]
+                                    });
+                                    (f64::from(x) + shift) / temperature
+                                })
+                                .collect(),
+                        ),
                     );
                     let target = if d.owner == Player::First { 1. } else { -1. };
                     let pi = if let Some(visits) = &d.visits {

@@ -41,6 +41,15 @@ impl SpecialMove {
 
 impl<P: crate::Seat, const N: usize> Game<P, N> {
     fn special_open(&self, seat: P, action: SpecialMove) -> bool {
+        self.special_open_in(seat, action, |at| self.reachable(seat, at, true))
+    }
+
+    fn special_open_in(
+        &self,
+        seat: P,
+        action: SpecialMove,
+        reachable: impl Fn(Hex) -> bool,
+    ) -> bool {
         use SpecialMove::*;
         if self.used_special[seat.index()] & (1 << action.kind()) != 0 {
             return false;
@@ -79,7 +88,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             }
             GiantsTransform { at, build } | Sandstorm { at, build } => {
                 let leads_to = if matches!(action, GiantsTransform { .. }) {
-                    faction == Faction::Giants && self.reachable(seat, at, true)
+                    faction == Faction::Giants && reachable(at)
                 } else {
                     faction == Faction::Nomads
                         && at
@@ -101,9 +110,13 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         }
     }
 
-    pub(super) fn special_choices(&self, seat: P) -> Vec<SpecialMove> {
+    pub(super) fn special_choices(
+        &self,
+        seat: P,
+        mut emit: impl FnMut(SpecialMove, crate::resources::Cost),
+    ) {
         use SpecialMove::*;
-        let mut out = Vec::new();
+        let free = crate::resources::Cost::default();
         for source in [CultSource::Auren, CultSource::Favor, CultSource::BonusCard] {
             if self.special_open(
                 seat,
@@ -112,23 +125,25 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     track: Track::Fire,
                 },
             ) {
-                out.extend(TRACKS.map(|track| Cult { source, track }));
+                for track in TRACKS {
+                    emit(Cult { source, track }, free);
+                }
             }
         }
         if self.rounds.has_card(seat, 4) && self.used_special[seat.index()] & (1 << 8) == 0 {
-            out.extend(
-                self.spade_placements(seat, 1)
-                    .into_iter()
-                    .map(|(first, _, build)| BonusSpade { first, build }),
-            );
+            for (first, _, build, cost) in self.spade_placements(seat, 1) {
+                emit(BonusSpade { first, build }, cost);
+            }
         }
         if !self.owns_stronghold(seat) {
-            return out;
+            return;
         }
         let faction = self.factions[seat.index()];
         if self.special_open(seat, ChaosDoubleTurn) {
-            out.push(ChaosDoubleTurn);
+            emit(ChaosDoubleTurn, free);
         }
+        let giants = (faction == Faction::Giants).then(|| self.construction_reach(seat));
+        let reachable = |at| giants.as_ref().is_some_and(|reach| reach(at));
         for &at in self.terrain.keys() {
             let candidates = match faction {
                 Faction::Witches => [Some(WitchesRide(at)), None],
@@ -137,14 +152,20 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 Faction::Nomads => [false, true].map(|build| Some(Sandstorm { at, build })),
                 _ => break,
             };
-            out.extend(
-                candidates
-                    .into_iter()
-                    .flatten()
-                    .filter(|&a| self.special_open(seat, a)),
-            );
+            for action in candidates
+                .into_iter()
+                .flatten()
+                .filter(|&a| self.special_open_in(seat, a, reachable))
+            {
+                let cost = match action {
+                    GiantsTransform { build: true, .. } | Sandstorm { build: true, .. } => {
+                        Building::Dwelling.cost(faction, false)
+                    }
+                    _ => free,
+                };
+                emit(action, cost);
+            }
         }
-        out
     }
 
     pub(super) fn apply_special(
@@ -167,7 +188,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             SwarmlingsUpgrade(at) => next.construct(seat, at, Building::TradingHouse)?,
             GiantsTransform { at, build } | Sandstorm { at, build } => {
                 let faction = self.factions[seat.index()];
-                next.terrain.insert(at, faction.home());
+                std::sync::Arc::make_mut(&mut next.terrain).insert(at, faction.home());
                 if matches!(action, GiantsTransform { .. }) {
                     next.award_spades(seat, 2, true)?;
                 }

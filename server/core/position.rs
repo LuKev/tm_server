@@ -359,7 +359,8 @@ impl NativePosition {
     }
 
     pub fn canonical_state(&self) -> Vec<u8> {
-        let mut out = vec![NATIVE_STATE_VERSION];
+        let mut out = Vec::with_capacity(1024);
+        out.push(NATIVE_STATE_VERSION);
         // Keep legacy keys byte-identical. Promo towns apply even without card 9.
         if self.profile == SetupProfile::Competitive {
             out.push(255);
@@ -480,6 +481,9 @@ fn passing_exchanges_only_available_cards_and_never_collects_final_round_coins()
                     unreachable!()
                 };
                 let before = game.wallet(seat);
+                let (board, unpaid) = game.scoring_snapshot();
+                assert!(game.scores().is_none());
+                let snapshot = board[seat.index()].total_vp + i64::from(unpaid[seat.index()]);
                 let mut expected = if round == 6 {
                     assert_eq!(game.rounds().available()[&4], 6);
                     vec![None]
@@ -515,6 +519,12 @@ fn passing_exchanges_only_available_cards_and_never_collects_final_round_coins()
                         unreachable!()
                     };
                     let after = game.wallet(seat);
+                    let (now, remaining) = game.scoring_snapshot();
+                    assert_eq!(remaining[seat.index()], 0);
+                    assert_eq!(now[seat.index()].total_vp, snapshot);
+                    if seat == Player::Second {
+                        assert_eq!(game.scores(), Some(now));
+                    }
                     assert_eq!(after.resources, before.resources);
                     // The first player still scores the two dwellings on card 2.
                     assert_eq!(

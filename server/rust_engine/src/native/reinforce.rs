@@ -9,6 +9,7 @@ use crate::{features, random::Random, Player, Position};
 use std::path::Path;
 
 mod dense;
+pub use dense::{SearchStudent, StudentMetrics, ValueTower};
 
 const MAGIC: &[u8; 8] = b"TMPOL001";
 const ADVANTAGE: &[u8; 8] = b"TMPOL002";
@@ -17,7 +18,7 @@ const INVENTORY: &[u8; 8] = b"TMPOL004";
 const FACTION: &[u8; 8] = b"TMPOL005";
 const PLAY: &[u8; 8] = b"TMPLAY01";
 const TAPE: &[u8; 8] = b"TMPGT001";
-const PLAN_TAPE: &[u8; 8] = b"TMPGT002";
+const PLAN_TAPE: &[u8; 8] = b"TMPGT003";
 
 // Categorical fields from the canonical move record crossed with its tag.
 // Context fields share statistics across the arguments of the same action.
@@ -169,28 +170,29 @@ struct State {
 }
 
 impl State {
-    fn encode(p: &NativePosition) -> Result<Self, String> {
-        let x = features::encode(p, &[])?;
-        Ok(Self::from_features(p, &x, Self::building_counts(&x)))
+    fn encode(p: &NativePosition) -> Self {
+        let (bits, global) = features::encode_bits(p);
+        Self::from_globals(p, &global, Self::building_counts(&bits))
     }
 
-    fn building_counts(x: &features::Encoded) -> [f32; 10] {
-        std::array::from_fn(|i| {
-            let start = (9 + i) * features::CELLS;
-            x.spatial[start..start + features::CELLS].iter().sum()
-        })
+    fn building_counts(bits: &features::BoardBits) -> [f32; 10] {
+        std::array::from_fn(|i| bits.count(9 + i) as f32)
     }
 
-    fn from_features(p: &NativePosition, x: &features::Encoded, counts: [f32; 10]) -> Self {
+    fn from_globals(
+        p: &NativePosition,
+        global: &[f32; features::GLOBALS],
+        counts: [f32; 10],
+    ) -> Self {
         let mut f = [0.; VALUE];
         for (i, v) in f[..80].iter_mut().enumerate() {
-            *v = f64::from(x.global[96 + i] - x.global[176 + i]);
+            *v = f64::from(global[96 + i] - global[176 + i]);
         }
         for i in 0..5 {
             f[80 + i] = f64::from(counts[i] - counts[i + 5]);
         }
         for (v, &j) in f[85..].iter_mut().zip(&[0, 1, 11, 13]) {
-            *v = f64::from(x.global[j]);
+            *v = f64::from(global[j]);
         }
         let round = match p.stage() {
             Stage::Setup(_) => 0,
@@ -213,15 +215,35 @@ impl State {
 }
 
 fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
-    let b = a.bytes();
+    let mut indices = Vec::with_capacity(32);
+    row_indices(
+        p,
+        p.decision_owner(),
+        a.bytes(),
+        features::hexes(a),
+        recipe,
+        None,
+        |i| indices.push(i),
+    );
+    indices
+}
+
+fn row_indices(
+    p: &NativePosition,
+    observer: Player,
+    b: [u8; 16],
+    targets: [Option<crate::board::Hex>; 2],
+    recipe: Recipe,
+    planes: Option<&[u64; features::CELLS]>,
+    mut push: impl FnMut(usize),
+) {
     let tag = usize::from(b[1]);
     let base = tag * STRIDE;
     let (round, home) = match p.stage() {
-        Stage::Setup(s) => (0, s.factions()[p.decision_owner().index()].home()),
-        Stage::Play(g) => (g.rounds().round() as usize, g.home(p.decision_owner())),
+        Stage::Setup(s) => (0, s.factions()[observer.index()].home()),
+        Stage::Play(g) => (g.rounds().round() as usize, g.home(observer)),
     };
     let tile = p.schedule().tiles()[round.saturating_sub(1)] as usize;
-    let targets = features::hexes(a);
     // The move record carries a quantity instead of a coordinate for burn
     // and convert. Non-spatial actions have zero-padded coordinates.
     let (amount, cell) = if matches!(tag, 2 | 3) {
@@ -236,7 +258,7 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
         )
     };
     let arg = usize::from(b[2].min(16));
-    let mut indices = vec![
+    for i in [
         base,
         base + 1 + arg,
         base + 18 + usize::from(b[3]),
@@ -246,56 +268,71 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
         base + 93 + tile,
         base + 102 + usize::from(home),
         base + 109 + cell,
-    ];
+    ] {
+        push(i);
+    }
     if matches!(recipe, Recipe::Local | Recipe::Inventory | Recipe::Faction) {
         let offset = WITH_VALUE + tag * LOCAL_STRIDE;
-        indices.push(offset + 17 * round + arg);
-        indices.push(offset + 17 * (7 + tile) + arg);
-        let observer = p.decision_owner();
+        push(offset + 17 * round + arg);
+        push(offset + 17 * (7 + tile) + arg);
         for (slot, h) in targets.into_iter().enumerate() {
             let Some(h) = h else { continue };
             // Share weights across the six directions. Both target slots
             // observe raw terrain, buildings and relative ownership.
-            for (j, cell) in std::iter::once(h).chain(h.neighbors()).enumerate() {
-                let base = offset + CONTEXT + (slot * 2 + usize::from(j != 0)) * CELL_KINDS;
-                let (terrain, building) = match p.stage() {
-                    Stage::Setup(s) => (
-                        s.terrain().get(&cell),
-                        s.buildings().get(&cell).map(|&o| (o, 0)),
-                    ),
-                    Stage::Play(g) => (
-                        g.terrain().get(&cell),
-                        g.structure(cell).map(|(o, k)| (o, k as usize)),
-                    ),
-                };
-                if let Some(&t) = terrain {
-                    indices.push(base + usize::from(t));
+            let base = |j: usize| offset + CONTEXT + (slot * 2 + usize::from(j != 0)) * CELL_KINDS;
+            if let Some(bits) = planes {
+                // Dense planes start with terrain, then observer-relative buildings.
+                for (j, i) in features::neighborhood(h).into_iter().enumerate() {
+                    let Some(&planes) = bits.get(i as usize) else {
+                        continue;
+                    };
+                    let mut local = planes & ((1 << CELL_KINDS) - 1);
+                    while local != 0 {
+                        push(base(j) + local.trailing_zeros() as usize);
+                        local &= local - 1;
+                    }
                 }
-                if let Some((o, k)) = building {
-                    indices.push(base + 8 + 5 * usize::from(o != observer) + k);
+            } else {
+                for (j, cell) in std::iter::once(h).chain(h.neighbors()).enumerate() {
+                    let base = base(j);
+                    let (terrain, building) = match p.stage() {
+                        Stage::Setup(s) => (
+                            s.terrain().get(&cell),
+                            s.buildings().get(&cell).map(|&o| (o, 0)),
+                        ),
+                        Stage::Play(g) => (
+                            g.terrain().get(&cell),
+                            g.structure(cell).map(|(o, k)| (o, k as usize)),
+                        ),
+                    };
+                    if let Some(&t) = terrain {
+                        push(base + usize::from(t));
+                    }
+                    if let Some((o, k)) = building {
+                        push(base + 8 + 5 * usize::from(o != observer) + k);
+                    }
                 }
             }
-            indices.push(offset + TARGETS + slot * 7 + usize::from(b[13 + slot]));
+            push(offset + TARGETS + slot * 7 + usize::from(b[13 + slot]));
         }
     }
     // Interact each move class with the acting player's raw resource counts.
     // All six fields use the same one-hot bins: 0, 1, ..., 6, 7 or more.
     if matches!(recipe, Recipe::Inventory | Recipe::Faction) {
         let offset = if recipe == Recipe::Faction {
-            let owner = p.decision_owner();
             let faction = match p.stage() {
-                Stage::Setup(s) => s.factions()[owner.index()],
-                Stage::Play(g) => g.faction(owner),
+                Stage::Setup(s) => s.factions()[observer.index()],
+                Stage::Play(g) => g.faction(observer),
             } as usize;
             assert!((1..=FACTIONS).contains(&faction));
             let start = faction_offset(tag, arg);
-            indices.push(start + WALLET + faction - 1);
+            push(start + WALLET + faction - 1);
             start
         } else {
             WITH_LOCAL + (tag * 17 + arg) * WALLET
         };
         if let Stage::Play(g) = p.stage() {
-            let r = g.wallet(p.decision_owner()).resources;
+            let r = g.wallet(observer).resources;
             let power = r.power;
             let counts = [
                 r.coins,
@@ -306,11 +343,10 @@ fn row(p: &NativePosition, a: Move, recipe: Recipe) -> Row {
                 power.three,
             ];
             for (j, n) in counts.into_iter().enumerate() {
-                indices.push(offset + j * BINS + (n as usize).min(BINS - 1));
+                push(offset + j * BINS + (n as usize).min(BINS - 1));
             }
         }
     }
-    indices
 }
 
 /// A trained actor. Load once and reuse across decisions.
@@ -331,6 +367,20 @@ impl Policy {
     #[cfg(test)]
     pub(super) fn test_policy() -> Self {
         Self::initial(77, 1, 0.01, ZERO, Recipe::Linear).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_dense() -> Self {
+        Self::initial(77, 8, 0.01, ZERO, Recipe::Margin).unwrap()
+    }
+
+    #[cfg(test)]
+    pub(super) fn test_distinct() -> Self {
+        let mut model = Self::test_dense();
+        for (i, w) in model.weights[..WITH_VALUE].iter_mut().enumerate() {
+            *w = (i % 17) as f64 * 0.01;
+        }
+        model
     }
 
     pub(super) fn profile(&self) -> SetupProfile {
@@ -388,7 +438,7 @@ impl Policy {
         if !(1..=1024).contains(&games) || !rate.is_finite() || rate <= 0.0 {
             return Err("invalid episode count or learning rate".into());
         }
-        if games % recipe.group_size() != 0 {
+        if !games.is_multiple_of(recipe.group_size()) {
             return Err("self-play requires complete groups of games".into());
         }
         let n = recipe.format().1;
@@ -459,7 +509,7 @@ impl Policy {
             value: if zero || self.recipe == Recipe::Linear {
                 0.
             } else {
-                State::encode(p)?.predict(&self.weights) as f32
+                State::encode(p).predict(&self.weights) as f32
             },
         })
     }
@@ -540,7 +590,7 @@ impl Policy {
             let sign = if owner == Player::First { 1. } else { -1. };
             score_gradient(&mut trace, &rows, &probs, choice, sign);
             if self.recipe != Recipe::Linear {
-                let state = State::encode(&pos)?;
+                let state = State::encode(&pos);
                 let v = state.predict(&self.weights);
                 // Defer only the terms multiplied by the first-seat result.
                 // d log pi * (z_owner - v), plus the logistic win/loss
@@ -612,6 +662,10 @@ impl Policy {
     }
 
     fn adam(&mut self, grad: Vec<f64>, t: f64) -> Result<(), String> {
+        self.adam_mean(grad, t, 2. * f64::from(self.games))
+    }
+
+    fn adam_mean(&mut self, grad: Vec<f64>, t: f64, divisor: f64) -> Result<(), String> {
         let m_corr = 1. - 0.9f64.powf(t);
         let v_corr = 1. - 0.999f64.powf(t);
         let dense_rate = self.rate
@@ -621,7 +675,7 @@ impl Policy {
                 0.1
             };
         for (i, g) in grad.into_iter().enumerate() {
-            let g = g / (2. * f64::from(self.games));
+            let g = g / divisor;
             self.first[i] = 0.9 * self.first[i] + 0.1 * g;
             self.second[i] = 0.999 * self.second[i] + 0.001 * g * g;
             let rate = if i >= WITH_INVENTORY {
@@ -657,6 +711,15 @@ impl Policy {
             out.extend(x.to_le_bytes());
         }
         artifact::framed(self.recipe.format().0, out)
+    }
+
+    /// Use the expected frame from a trusted manifest, not the file name.
+    pub fn load_pinned(path: &Path, frame: &str) -> Result<Self, String> {
+        let (policy, id) = Self::load(path)?;
+        if id.map(|x| format!("{x:02x}")).join("") != frame {
+            return Err("checkpoint mismatch".into());
+        }
+        Ok(policy)
     }
 
     /// Check schema and integrity before returning the actor and its frame ID.
@@ -875,7 +938,7 @@ pub struct Stats {
 }
 
 /// Each segment can be regenerated bit for bit from its parent. The compact
-/// tape records indices in sorted native moves (v1) or payment plans (v2)
+/// tape records indices in sorted native moves (v1) or exact payment plans (v3)
 /// followed by terminal keys/WDL. Never replay plan indices as raw moves.
 pub struct Training {
     pub seed: u64,
@@ -1294,7 +1357,7 @@ mod tests {
             actions.sort_by_key(|a| a.bytes());
             let rows: Vec<_> = actions.iter().map(|&a| row(&pos, a, p.recipe)).collect();
             let probs = p.probabilities(&rows);
-            let state = State::encode(&pos).unwrap();
+            let state = State::encode(&pos);
             let target = if pos.decision_owner() == Player::First {
                 first
             } else {

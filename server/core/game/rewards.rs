@@ -164,7 +164,7 @@ impl Game {
     pub(super) fn fill_reward_features(
         &self,
         observer: Player,
-        spatial: &mut [f32],
+        spatial: &mut impl crate::features::Spatial,
         global: &mut [f32; crate::features::GLOBALS],
     ) {
         use crate::features::{mark, role};
@@ -378,21 +378,56 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         }
     }
 
-    fn delayed_towns(&self, seat: P) -> Vec<Town> {
-        if self.factions[seat.index()] != Faction::Mermaids || !self.obligations.towns.is_empty() {
-            return Vec::new();
-        }
-        let mut towns = Vec::new();
-        for &river in &self.river {
-            if self.town_tiles.contains_key(&river) {
-                continue;
-            }
+    #[cfg(test)]
+    pub(super) fn check_delayed_towns(&self, seat: P) {
+        let mut expected = Vec::new();
+        for &river in self.river.iter() {
             let Some(from) = river
                 .neighbors()
                 .find(|h| self.structures.get(h).is_some_and(|s| s.owner == seat))
             else {
                 continue;
             };
+            let buildings = self.component(seat, from, Some(river));
+            if buildings.len() > self.component(seat, from, None).len()
+                && self.town_eligible(seat, &buildings)
+            {
+                expected.push(Town {
+                    buildings,
+                    river: Some(river),
+                });
+            }
+        }
+        expected.sort_by_key(|t| (t.anchor().1, t.anchor().0));
+        assert_eq!(self.delayed_towns(seat), expected);
+    }
+
+    fn delayed_towns(&self, seat: P) -> Vec<Town> {
+        if self.factions[seat.index()] != Faction::Mermaids || !self.obligations.towns.is_empty() {
+            return Vec::new();
+        }
+        // Every legal river must connect two previously disjoint components.
+        // A touched building in an existing town disqualifies the entire union.
+        let coast: Vec<_> = self
+            .structures
+            .iter()
+            .filter(|(h, s)| s.owner == seat && !self.town_buildings.contains(h))
+            .map(|(&h, _)| h)
+            .collect();
+        if coast.len() < 3 {
+            return Vec::new();
+        }
+        let mut towns = Vec::new();
+        for &river in self.river.iter() {
+            let mut adjacent = coast.iter().copied().filter(|h| h.distance(river) == 1);
+            let Some(from) = adjacent.next() else {
+                continue;
+            };
+            if !adjacent.any(|h| !self.direct_for(seat, from, h))
+                || self.town_tiles.contains_key(&river)
+            {
+                continue;
+            }
             let component = self.component(seat, from, Some(river));
             if component.len() > self.component(seat, from, None).len()
                 && self.town_eligible(seat, &component)
@@ -479,11 +514,12 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             let can_transform =
                 spades.left > 0 && spades.targets.iter().all(|h| self.terrain[h] == home);
             if can_transform {
-                for (&at, &before) in &self.terrain {
+                let reachable = self.construction_reach(seat);
+                for (&at, &before) in self.terrain.iter() {
                     if before >= 7
                         || self.structures.contains_key(&at)
                         || spades.targets.contains(&at)
-                        || !self.reachable(seat, at, true)
+                        || !reachable(at)
                     {
                         continue;
                     }
@@ -524,11 +560,12 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             if self.converts_spades(seat) {
                 return actions;
             }
-            for (&at, &before) in &self.terrain {
+            let reachable = self.reach_for(seat, false);
+            for (&at, &before) in self.terrain.iter() {
                 if before >= 7
                     || before == self.home(seat)
                     || self.structures.contains_key(&at)
-                    || !self.reachable(seat, at, false)
+                    || !reachable(at)
                 {
                     continue;
                 }
@@ -663,7 +700,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 let remaining = self.obligations.halflings.as_ref().unwrap().left;
                 let cost = self.terra_cost(seat, n.saturating_sub(remaining));
                 self.rounds.wallet_mut(seat).resources.pay(cost)?;
-                self.terrain.insert(at, terrain);
+                std::sync::Arc::make_mut(&mut self.terrain).insert(at, terrain);
                 self.award_spades(seat, n, true)?;
                 let halflings = self.obligations.halflings.as_mut().unwrap();
                 halflings.left = remaining.saturating_sub(n);
@@ -686,7 +723,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                 } else {
                     1
                 };
-                self.terrain.insert(at, terrain);
+                std::sync::Arc::make_mut(&mut self.terrain).insert(at, terrain);
                 self.award_spades(seat, n, false)?;
                 self.rounds
                     .consume_reward_spades(seat, n, self.income_context())?;

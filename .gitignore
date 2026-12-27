@@ -23,6 +23,14 @@ server/bga_test
 *.pt
 *.pth
 *.onnx
+*.net
+*.small
+*.pred
+*.probe
+*.played
+__pycache__/
+*.pyc
+.ruff_cache/
 
 # E2E generated outputs
 client/e2e/artifacts/

@@ -118,7 +118,8 @@ mod tests {
         let a = Hex(0, 0);
         let b = Hex(2, 0);
         let c = Hex(0, 2);
-        game.terrain = BTreeMap::from([(a, 3), (Hex(1, 0), 7), (b, 3), (c, 5)]);
+        game.terrain =
+            std::sync::Arc::new(BTreeMap::from([(a, 3), (Hex(1, 0), 7), (b, 3), (c, 5)]));
         game.structures = BTreeMap::from([
             (
                 a,
@@ -142,7 +143,7 @@ mod tests {
                 },
             ),
         ]);
-        game.river = HashSet::from([Hex(1, 0)]);
+        game.river = std::sync::Arc::new(HashSet::from([Hex(1, 0)]));
         game.development[0]
             .free_shipping(game.rounds.wallet_mut(0))
             .unwrap();

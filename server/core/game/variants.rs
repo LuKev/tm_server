@@ -482,14 +482,14 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         }
         if let Some(source) = state.wisps {
             if self.structures[&source].kind == Building::Stronghold {
-                for (&at, &t) in &self.terrain {
+                for (&at, &t) in self.terrain.iter() {
                     if t == 2 && !self.structures.contains_key(&at) {
                         add("wispsDwelling", 0, 0, Some(at));
                     }
                 }
             } else {
                 add("skipWisps", 0, 0, None);
-                for (&at, &t) in &self.terrain {
+                for (&at, &t) in self.terrain.iter() {
                     if t < 7
                         && t != 2
                         && self.direct(source, at)
@@ -566,7 +566,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             }
         }
         if faction == Faction::Selkies && special {
-            for (first, _, build) in self.spade_placements(seat, 1) {
+            for (first, _, build, _) in self.spade_placements(seat, 1) {
                 add(
                     "selkiesSpade",
                     first.terrain,
@@ -636,7 +636,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     && r.workers >= 2
                     && r.coins >= 2 =>
             {
-                for (&at, &t) in &self.terrain {
+                for (&at, &t) in self.terrain.iter() {
                     if t != 7 || self.structures.contains_key(&at) {
                         continue;
                     }
@@ -763,7 +763,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     self.construct(seat, at.unwrap(), Building::Dwelling)?;
                 }
                 if kind == "wispsSpade" {
-                    self.terrain.insert(at.unwrap(), value);
+                    std::sync::Arc::make_mut(&mut self.terrain).insert(at.unwrap(), value);
                     self.award_spades(seat, 1, true)?;
                 }
                 main = false;

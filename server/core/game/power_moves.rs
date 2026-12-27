@@ -18,7 +18,7 @@ pub enum PowerKind {
 }
 
 impl PowerKind {
-    fn price(self) -> u32 {
+    pub(super) fn price(self) -> u32 {
         [3, 3, 4, 4, 4, 6][self as usize]
     }
 }
@@ -49,7 +49,7 @@ pub enum PowerMove {
 
 #[derive(Clone, Copy)]
 pub(super) struct SpadePlan {
-    cost: Cost,
+    pub(super) cost: Cost,
     spades: u8,
     paid_spades: u8,
 }
@@ -108,7 +108,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         Ok(())
     }
 
-    fn bridge_cost(&self, seat: P) -> Option<Cost> {
+    pub(super) fn bridge_cost(&self, seat: P) -> Option<Cost> {
         match self.factions[seat.index()] {
             Faction::Engineers | Faction::Atlanteans => Some(Cost {
                 workers: 2,
@@ -138,16 +138,16 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         .can_bridge_on(a, b, |h| self.terrain.get(&h).is_some_and(|&t| t != 7))
     }
 
-    pub(super) fn power_choices(&self, seat: P) -> Vec<PowerMove> {
+    pub(super) fn power_choices(&self, seat: P, mut emit: impl FnMut(PowerMove, Cost)) {
         use PowerKind::*;
-        let mut actions = Vec::new();
+
         for kind in [Bridge, Priest, Workers, Coins] {
             if !self.power_open(seat, kind) {
                 continue;
             }
-            actions.push(PowerMove::Block(kind));
+            emit(PowerMove::Block(kind), Cost::default());
             if kind != Bridge && (kind != Priest || self.priest_capacity(seat) > 0) {
-                actions.push(PowerMove::Gain(kind));
+                emit(PowerMove::Gain(kind), Cost::default());
             }
         }
         let worker_bridge = self
@@ -157,14 +157,11 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         if (worker_bridge || power_bridge)
             && self.bridges.iter().filter(|&&(_, p)| p == seat).count() < 3
         {
-            for &a in self.structures.keys() {
-                if self.structures[&a].owner != seat {
+            for (&a, building) in &self.structures {
+                if building.owner != seat {
                     continue;
                 }
-                for &b in self.terrain.keys() {
-                    if a == b || a.distance(b) != 2 {
-                        continue;
-                    }
+                for b in a.bridge_ends() {
                     if order(a) > order(b)
                         && self.structures.get(&b).is_some_and(|s| s.owner == seat)
                     {
@@ -173,18 +170,24 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     let (a, b) = if order(a) < order(b) { (a, b) } else { (b, a) };
                     if self.can_bridge(seat, a, b) {
                         if power_bridge {
-                            actions.push(PowerMove::Bridge {
-                                a,
-                                b,
-                                workers: false,
-                            });
+                            emit(
+                                PowerMove::Bridge {
+                                    a,
+                                    b,
+                                    workers: false,
+                                },
+                                Cost::default(),
+                            );
                         }
                         if worker_bridge {
-                            actions.push(PowerMove::Bridge {
-                                a,
-                                b,
-                                workers: true,
-                            });
+                            emit(
+                                PowerMove::Bridge {
+                                    a,
+                                    b,
+                                    workers: true,
+                                },
+                                self.bridge_cost(seat).unwrap(),
+                            );
                         }
                     }
                 }
@@ -194,12 +197,15 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             if !self.power_open(seat, kind) {
                 continue;
             }
-            actions.push(PowerMove::Spades {
-                double,
-                first: None,
-                second: None,
-                build: false,
-            });
+            emit(
+                PowerMove::Spades {
+                    double,
+                    first: None,
+                    second: None,
+                    build: false,
+                },
+                Cost::default(),
+            );
             // The Enlightened may pay extra spades in power, and Chash Dallah
             // may pay for the action with the same coins needed for the build.
             let mut paid;
@@ -215,19 +221,21 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             } else {
                 self
             };
-            actions.extend(
-                origin
-                    .spade_placements(seat, 1 + u8::from(double))
-                    .into_iter()
-                    .map(|(first, second, build)| PowerMove::Spades {
+            for (first, second, build, mut cost) in
+                origin.spade_placements(seat, 1 + u8::from(double))
+            {
+                cost.power += kind.price();
+                emit(
+                    PowerMove::Spades {
                         double,
                         first: Some(first),
                         second,
                         build,
-                    }),
-            );
+                    },
+                    cost,
+                );
+            }
         }
-        actions
     }
 
     fn target(&self, seat: P, t: SpadeTarget, reach: bool) -> Option<(u8, Cost)> {
@@ -252,24 +260,28 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         second: Option<SpadeTarget>,
         build: bool,
     ) -> Option<SpadePlan> {
-        self.spade_plan_in(seat, free, first, second, build, |at| {
-            self.reachable(seat, at, true)
-        })
-    }
-
-    fn spade_plan_in(
-        &self,
-        seat: P,
-        free: u8,
-        first: SpadeTarget,
-        second: Option<SpadeTarget>,
-        build: bool,
-        reachable: impl Fn(Hex) -> bool,
-    ) -> Option<SpadePlan> {
+        let reachable = |at| self.reachable(seat, at, true);
         if self.converts_spades(seat) {
             return None;
         }
-        let (n, skip) = self.target(seat, first, reachable(first.at))?;
+        let first_cost = self.target(seat, first, reachable(first.at))?;
+        let second = match second {
+            Some(t) => Some((t, self.target(seat, t, reachable(t.at))?)),
+            None => None,
+        };
+        self.spade_quote(seat, free, (first, first_cost), second, build)
+    }
+
+    // Price each combination using the two targets as they were on the
+    // original board. Enumerating pairs needn't revalidate the same hex.
+    fn spade_quote(
+        &self,
+        seat: P,
+        free: u8,
+        (first, (n, skip)): (SpadeTarget, (u8, Cost)),
+        second: Option<(SpadeTarget, (u8, Cost))>,
+        build: bool,
+    ) -> Option<SpadePlan> {
         let faction = self.factions[seat.index()];
         let home = self.home(seat);
         if n > free
@@ -282,7 +294,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         let paid_spades = n.saturating_sub(free);
         let mut cost = add_cost(skip, self.terra_cost(seat, paid_spades));
         let mut spades = n;
-        if let Some(second) = second {
+        if let Some((second, (needed, skip))) = second {
             if free != 2
                 || n != 1
                 || first.terrain != home
@@ -291,7 +303,6 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             {
                 return None;
             }
-            let (needed, skip) = self.target(seat, second, reachable(second.at))?;
             if needed != 1 {
                 return None;
             }
@@ -328,7 +339,7 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         &self,
         seat: P,
         free: u8,
-    ) -> Vec<(SpadeTarget, Option<SpadeTarget>, bool)> {
+    ) -> Vec<(SpadeTarget, Option<SpadeTarget>, bool, Cost)> {
         let home = self.home(seat);
         if self.converts_spades(seat) {
             return vec![];
@@ -337,42 +348,45 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         // The single-action path still validates each target independently.
         let reachable = self.construction_reach(seat);
         let mut targets = Vec::new();
-        for (&at, &before) in &self.terrain {
+        for (&at, &before) in self.terrain.iter() {
             if before == 7 || self.structures.contains_key(&at) {
                 continue;
             }
             let skip = !reachable(at);
-            if skip && self.skip_cost(seat, at).is_none() {
-                continue;
-            }
+            let cost = if skip {
+                let Some(cost) = self.skip_cost(seat, at) else {
+                    continue;
+                };
+                cost
+            } else {
+                Cost::default()
+            };
             for terrain in 0..=home.max(6) {
                 if let Some(n) = self.transform_distance(seat, before, terrain, 0) {
                     if n > 0 {
-                        targets.push((SpadeTarget { at, terrain, skip }, n));
+                        targets.push((SpadeTarget { at, terrain, skip }, (n, cost)));
                     }
                 }
             }
         }
         let mut out = Vec::new();
-        for &(first, n) in &targets {
+        let singles: Vec<_> = targets
+            .iter()
+            .copied()
+            .filter(|&(_, (n, _))| n == 1)
+            .collect();
+        for &a @ (first, (n, _)) in &targets {
             for build in [false, true] {
                 if build && first.terrain != home {
                     continue;
                 }
-                if self
-                    .spade_plan_in(seat, free, first, None, build, &reachable)
-                    .is_some()
-                {
-                    out.push((first, None, build));
+                if let Some(plan) = self.spade_quote(seat, free, a, None, build) {
+                    out.push((first, None, build, plan.cost));
                 }
                 if free == 2 && n == 1 && first.terrain == home {
-                    for &(second, n) in &targets {
-                        if n == 1
-                            && self
-                                .spade_plan_in(seat, free, first, Some(second), build, &reachable)
-                                .is_some()
-                        {
-                            out.push((first, Some(second), build));
+                    for &b in &singles {
+                        if let Some(plan) = self.spade_quote(seat, free, a, Some(b), build) {
+                            out.push((first, Some(b.0), build, plan.cost));
                         }
                     }
                 }
@@ -393,9 +407,9 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         r.power
             .burn(plan.cost.power.saturating_sub(r.power.three))?;
         r.pay(plan.cost)?;
-        self.terrain.insert(first.at, first.terrain);
+        std::sync::Arc::make_mut(&mut self.terrain).insert(first.at, first.terrain);
         if let Some(second) = second {
-            self.terrain.insert(second.at, second.terrain);
+            std::sync::Arc::make_mut(&mut self.terrain).insert(second.at, second.terrain);
         }
         let mut points = 4 * i32::from(first.skip || second.is_some_and(|t| t.skip));
         if self.factions[seat.index()] == Faction::Darklings {

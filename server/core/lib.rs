@@ -52,6 +52,9 @@ pub trait Position: Clone {
     fn key(&self) -> [u8; 16];
     fn legal_actions(&self) -> Vec<Self::Action>;
     fn action_key(action: &Self::Action) -> Vec<u8>;
+    fn append_action_key(action: &Self::Action, buffer: &mut Vec<u8>) {
+        buffer.extend(Self::action_key(action));
+    }
     fn apply(&mut self, action: &Self::Action) -> Result<(), String>;
     fn outcome(&self, player: Player) -> Option<Outcome>;
 }

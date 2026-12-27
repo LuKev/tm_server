@@ -300,6 +300,43 @@ mod rule_tests {
     }
 
     #[test]
+    fn mermaid_anchor_filter_matches_flood_fill() {
+        let mut g = prepared(Faction::Mermaids, Faction::Witches);
+        let p = Player::First;
+        let center = Hex(0, 0);
+        g.river = std::sync::Arc::new(HashSet::from([center]));
+        let sites: Vec<_> = center
+            .neighbors()
+            .chain(center.neighbors().map(|Hex(q, r)| Hex(q * 2, r * 2)))
+            .collect();
+        for bridge in [false, true] {
+            if bridge {
+                g.bridges.push(((sites[0], sites[3]), p));
+            }
+            for mask in 0..(1 << sites.len()) {
+                g.structures.clear();
+                for (i, &h) in sites.iter().enumerate() {
+                    if mask & (1 << i) != 0 {
+                        g.structures.insert(
+                            h,
+                            Structure {
+                                owner: p,
+                                kind: Building::Stronghold,
+                            },
+                        );
+                    }
+                }
+                g.town_buildings.clear();
+                g.check_delayed_towns(p);
+                if let Some(&claimed) = g.structures.keys().next() {
+                    g.town_buildings.insert(claimed);
+                    g.check_delayed_towns(p);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn mermaids_can_choose_either_river_anchor_in_both_free_action_windows() {
         let mut g = prepared(Faction::Mermaids, Faction::Witches);
         let p = Player::First;
@@ -310,14 +347,14 @@ mod rule_tests {
             (Hex(3, 3), Building::Stronghold),
             (Hex(4, 3), Building::Dwelling),
         ] {
-            g.river.remove(&h);
-            g.terrain.insert(h, Faction::Mermaids.home());
+            std::sync::Arc::make_mut(&mut g.river).remove(&h);
+            std::sync::Arc::make_mut(&mut g.terrain).insert(h, Faction::Mermaids.home());
             g.structures.insert(h, Structure { owner: p, kind });
         }
         let anchors = [Hex(3, 2), Hex(2, 3)];
         for h in anchors {
-            g.river.insert(h);
-            g.terrain.insert(h, 7);
+            std::sync::Arc::make_mut(&mut g.river).insert(h);
+            std::sync::Arc::make_mut(&mut g.terrain).insert(h, 7);
         }
         let choice = |at| RewardAction::Town {
             at,
@@ -434,8 +471,8 @@ struct Structure<P> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Game<P = Player, const N: usize = 2> {
     seats: [P; N],
-    terrain: BTreeMap<Hex, u8>,
-    river: HashSet<Hex>,
+    terrain: std::sync::Arc<BTreeMap<Hex, u8>>,
+    river: std::sync::Arc<HashSet<Hex>>,
     structures: BTreeMap<Hex, Structure<P>>,
     bridges: Vec<((Hex, Hex), P)>,
     rounds: Rounds<P, N>,
@@ -471,12 +508,14 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         let factions = setup.factions();
         let mut game = Self {
             seats: setup.seats(),
-            terrain: setup.terrain().clone(),
-            river: setup
-                .terrain()
-                .iter()
-                .filter_map(|(&h, &t)| (t == 7).then_some(h))
-                .collect(),
+            terrain: std::sync::Arc::new(setup.terrain().clone()),
+            river: std::sync::Arc::new(
+                setup
+                    .terrain()
+                    .iter()
+                    .filter_map(|(&h, &t)| (t == 7).then_some(h))
+                    .collect(),
+            ),
             structures: setup
                 .buildings()
                 .iter()
@@ -578,23 +617,105 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
                     .into_iter()
                     .map(Action::Construction),
             )
-            .chain(self.reward_choices().into_iter().map(Action::Reward))
             .collect();
+        self.other_choices(|a, _| actions.push(a));
+        actions
+    }
+
+    fn other_choices(&self, mut emit: impl FnMut(Action, crate::resources::Cost)) {
+        use crate::resources::Cost;
+        for a in self.reward_choices() {
+            emit(Action::Reward(a), Cost::default());
+        }
         if let Some(seat) = self.construction_owner() {
-            actions.extend(self.power_choices(seat).into_iter().map(Action::Power));
-            actions.extend(self.special_choices(seat).into_iter().map(Action::Special));
+            self.power_choices(seat, |a, cost| emit(Action::Power(a), cost));
+            self.special_choices(seat, |a, cost| emit(Action::Special(a), cost));
             if self.wallet(seat).resources.priests > 0 {
                 for track in crate::cult::TRACKS {
-                    actions.extend(
-                        (1..=3)
-                            .filter(|&spaces| self.cult_priest_slot_open(track, spaces))
-                            .map(|spaces| Action::Priest { track, spaces }),
-                    );
+                    for spaces in 1..=3 {
+                        if self.cult_priest_slot_open(track, spaces) {
+                            emit(
+                                Action::Priest { track, spaces },
+                                Cost {
+                                    priests: 1,
+                                    ..Cost::default()
+                                },
+                            );
+                        }
+                    }
                 }
             }
         }
-        actions.extend(self.variant_choices().into_iter().map(Action::Variant));
-        actions
+        for a in self.variant_choices() {
+            emit(Action::Variant(a), Cost::default());
+        }
+    }
+
+    /// Base-game decisions, including purchases that might be funded by
+    /// conversions. Credit is only for enumeration; callers must cover the
+    /// quoted cost with real resources before playing the action.
+    pub fn purchase_choices(&self) -> Vec<(Action, crate::resources::Cost)> {
+        use crate::resources::Cost;
+        let Some(seat) = self.construction_owner() else {
+            return Vec::new();
+        };
+        let faction = self.faction(seat);
+        if !Faction::ALL.contains(&faction) {
+            return Vec::new();
+        }
+        let r = self.wallet(seat).resources;
+        let power = r.power.three + r.power.two / 2;
+        let mut funded = self.clone();
+        let budget = &mut funded.rounds.wallet_mut(seat).resources;
+        budget.coins += if faction == Faction::Alchemists {
+            self.wallet(seat).points.max(0) as u32
+        } else {
+            0
+        } + r.workers
+            + r.priests
+            + power;
+        budget.workers += r.priests + power / 3;
+        budget.priests += self.priest_capacity(seat).min(power / 5);
+        let reachable = funded.construction_reach(seat);
+        let mut purchases = Vec::new();
+        if funded.pending_variant() {
+            purchases.extend(
+                funded
+                    .variant_choices()
+                    .into_iter()
+                    .map(|a| (Action::Variant(a), Cost::default())),
+            );
+        } else {
+            for action in funded.economic_options(false) {
+                let cost = match action {
+                    EconomicAction::Burn(_) | EconomicAction::Convert(..) => continue,
+                    EconomicAction::Advance(track) => {
+                        funded.development[seat.index()].advance(track).unwrap().0
+                    }
+                    _ => Cost::default(),
+                };
+                purchases.push((Action::Economic(action), cost));
+            }
+            funded.construction_options(seat, &reachable, |action, cost| {
+                purchases.push((Action::Construction(action), cost));
+            });
+            funded.other_choices(|action, cost| {
+                // Hypothetical priests must not consume real priest slots.
+                if action == Action::Power(PowerMove::Gain(PowerKind::Priest)) {
+                    return;
+                }
+                if action == Action::Power(PowerMove::Block(PowerKind::Priest))
+                    && self.priest_capacity(seat) > 0
+                {
+                    purchases.push((
+                        Action::Power(PowerMove::Gain(PowerKind::Priest)),
+                        Cost::default(),
+                    ));
+                }
+                purchases.push((action, cost));
+            });
+        }
+        purchases
     }
 
     pub fn apply(&mut self, seat: P, action: Action) -> Result<(), &'static str> {
@@ -765,6 +886,10 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
     }
 
     pub fn economic_choices(&self) -> Vec<EconomicAction> {
+        self.economic_options(true)
+    }
+
+    fn economic_options(&self, include_payments: bool) -> Vec<EconomicAction> {
         if self.pending_variant() {
             return Vec::new();
         }
@@ -782,43 +907,47 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
         }
         let wallet = self.wallet(owner);
         let r = wallet.resources;
-        let mut actions: Vec<_> = (1..=r.power.two
-            / if self.factions[owner.index()] == Faction::ChildrenOfTheWyrm {
-                3
-            } else {
-                2
-            })
-            .map(Burn)
-            .collect();
-        let domains = [
-            (Conversion::PowerToCoins, r.power.three, 1),
-            (Conversion::PowerToWorkers, r.power.three / 3, 1),
-            (
-                Conversion::PowerToPriests,
-                (r.power.three / 5).min(self.priest_capacity(owner)),
-                1,
-            ),
-            (Conversion::PriestsToWorkers, r.priests, 1),
-            (Conversion::WorkersToCoins, r.workers, 1),
-        ];
-        for (kind, available, step) in domains.into_iter().chain(
-            (self.factions[owner.index()] == Faction::Alchemists)
-                .then_some([
-                    (
-                        Conversion::AlchemistPointsToCoins,
-                        wallet.points.max(0) as u32,
-                        1,
-                    ),
-                    (Conversion::AlchemistCoinsToPoints, r.coins, 2),
-                ])
-                .into_iter()
-                .flatten(),
-        ) {
+        let mut actions = Vec::new();
+        if include_payments {
             actions.extend(
-                (step..=available)
-                    .step_by(step as usize)
-                    .map(|n| Convert(kind, n)),
+                (1..=r.power.two
+                    / if self.factions[owner.index()] == Faction::ChildrenOfTheWyrm {
+                        3
+                    } else {
+                        2
+                    })
+                    .map(Burn),
             );
+            let domains = [
+                (Conversion::PowerToCoins, r.power.three, 1),
+                (Conversion::PowerToWorkers, r.power.three / 3, 1),
+                (
+                    Conversion::PowerToPriests,
+                    (r.power.three / 5).min(self.priest_capacity(owner)),
+                    1,
+                ),
+                (Conversion::PriestsToWorkers, r.priests, 1),
+                (Conversion::WorkersToCoins, r.workers, 1),
+            ];
+            for (kind, available, step) in domains.into_iter().chain(
+                (self.factions[owner.index()] == Faction::Alchemists)
+                    .then_some([
+                        (
+                            Conversion::AlchemistPointsToCoins,
+                            wallet.points.max(0) as u32,
+                            1,
+                        ),
+                        (Conversion::AlchemistCoinsToPoints, r.coins, 2),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            ) {
+                actions.extend(
+                    (step..=available)
+                        .step_by(step as usize)
+                        .map(|n| Convert(kind, n)),
+                );
+            }
         }
         if self.after_main_action {
             actions.push(FinishTurn);
@@ -982,9 +1111,26 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
     }
 
     pub fn scores(&self) -> Option<[Score; N]> {
-        if self.rounds.phase() != Phase::Finished {
-            return None;
-        }
+        (self.rounds.phase() == Phase::Finished).then(|| self.board_scores())
+    }
+
+    /// Current board awards and uncollected pass points, kept separate.
+    /// This does not apply pending choices or imply that passing is legal.
+    pub fn scoring_snapshot(&self) -> ([Score; N], [i32; N]) {
+        let context = self.income_context();
+        let unpaid = self.seats.map(|seat| {
+            if !matches!(self.rounds.phase(), Phase::CultSpades { .. })
+                && self.rounds.passed().contains(&seat)
+            {
+                0
+            } else {
+                self.rounds.pass_points(seat, context[seat.index()]) + self.pass_bonus(seat)
+            }
+        });
+        (self.board_scores(), unpaid)
+    }
+
+    fn board_scores(&self) -> [Score; N] {
         let mut buildings: [Vec<_>; N] = std::array::from_fn(|_| Vec::new());
         for (&hex, structure) in &self.structures {
             buildings[structure.owner.index()].push(hex);
@@ -1024,6 +1170,6 @@ impl<P: crate::Seat, const N: usize> Game<P, N> {
             |i, a, b| self.direct_for(self.seats[i], a, b),
         );
         self.score_expansion(&board, &players, &mut scores);
-        Some(scores)
+        scores
     }
 }

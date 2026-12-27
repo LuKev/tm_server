@@ -128,7 +128,7 @@ fn volcanoes_have_distinct_costs_and_ice_is_permanent() {
         } else {
             0
         };
-        g.terrain.insert(target, terrain);
+        std::sync::Arc::make_mut(&mut g.terrain).insert(target, terrain);
         let before = g.wallet(0);
         g.apply(
             0,

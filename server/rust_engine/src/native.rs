@@ -1,8 +1,11 @@
 //! Rust-only self-play, learner, and checkpoint/arena entrypoints.
 
 mod artifact;
-mod payments;
 mod eval;
+pub mod frontier;
+mod payments;
+pub mod position_search;
+pub mod position_value;
 pub mod reinforce;
 mod replay;
 mod rollout;
@@ -12,7 +15,37 @@ pub mod transfer;
 pub use eval::{
     arena, arena_with_profile, probe, ArenaAgent, ArenaMode, ArenaResult, Opening, Probe,
 };
+pub use payments::bank::{BankedDecision, BankedPlayer};
+pub use payments::teacher::{sample_visit, TeacherLabel, TreeTeacher};
 pub use payments::PlanSession;
+
+pub fn competitive_game(
+    seed: u64,
+) -> Result<
+    (
+        NativePosition,
+        crate::random::Random,
+        [crate::setup::Faction; 2],
+    ),
+    String,
+> {
+    let start = replay::Start::sample_for(seed, crate::rounds::SetupProfile::Competitive);
+    Ok((
+        start.position()?,
+        crate::random::Random(start.seed),
+        start.factions,
+    ))
+}
+pub fn competitive_start(seed: u64) -> Result<NativePosition, String> {
+    replay::Start::sample_for(seed, crate::rounds::SetupProfile::Competitive).position()
+}
+
+/// Final actions offered to search, including purchases funded by conversions.
+pub fn planned_actions(position: &NativePosition) -> impl Iterator<Item = Move> {
+    payments::ordered(position)
+        .into_iter()
+        .map(|plan| plan.action)
+}
 pub use run::{runtime_id, verify, Cycle, Run, RunConfig, Verification};
 
 use crate::{

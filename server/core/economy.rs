@@ -173,7 +173,7 @@ impl BonusCard {
         self.0
     }
 
-    pub(crate) fn income(self) -> Income {
+    pub fn income(self) -> Income {
         let [coins, workers, priests, power] = [
             [0, 0, 1, 0],
             [0, 0, 0, 3],

@@ -13,7 +13,7 @@ impl Game {
     pub(crate) fn fill_features(
         &self,
         observer: Player,
-        spatial: &mut [f32],
+        spatial: &mut impl crate::features::Spatial,
         global: &mut [f32; GLOBALS],
     ) {
         let (phase, opener, passed, spades) = match self.rounds.phase() {
@@ -78,7 +78,7 @@ impl Game {
                     / 2.0;
             }
         }
-        for (&h, &terrain) in &self.terrain {
+        for (&h, &terrain) in self.terrain.iter() {
             mark(spatial, 0, h);
             mark(spatial, 1 + usize::from(terrain), h);
         }

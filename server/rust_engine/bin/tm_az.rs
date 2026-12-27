@@ -17,7 +17,7 @@ const HELP: &str = "Native Terra Mystica AlphaZero engine (assigned factions, ba
                 episodic perturbs competitive move-class biases per seat per self-play game.
                 margin weights competitive pairs by the difference in final VP margins.
                 Dense actors (including margin and guided) sample complete payment plans.
-                Their TMPGT002 tapes index plans, not individual native moves.
+                Their TMPGT003 tapes index plans, not individual native moves.
   branch OUT --source PATH --recipe board|guided|paired|spatial|ranked|ppo|links|competitive|tempered|barrier|episodic|margin --learning-rate F
   expand-board OUT --source PATH     extend a trained entropy checkpoint with board inputs
   reproduce OUT [same options]       regenerate and compare the tape and checkpoint

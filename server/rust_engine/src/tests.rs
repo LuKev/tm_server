@@ -372,6 +372,46 @@ impl Evaluator<Graph<'_>> for Fixed {
 }
 
 #[test]
+fn batched_cache_compares_sorted_actions_even_on_equal_position_keys() {
+    let root = |edges| Graph {
+        node: 0,
+        owners: &[Player::First],
+        edges,
+        first_outcomes: &[None],
+    };
+    let config = Config {
+        simulations: 0,
+        c_puct: 1.5,
+        seed: 0,
+        root_noise: None,
+    };
+    let mut evaluator = Fixed::default();
+    let results = search_batch(
+        &[root(&[&[2, 1]]), root(&[&[1, 2]]), root(&[&[1]])],
+        config,
+        &[],
+        &mut evaluator,
+        &|| false,
+    )
+    .unwrap();
+    assert_eq!(evaluator.rows, 2);
+    for (result, expected) in results.iter().zip([&[1, 2][..], &[1, 2], &[1]]) {
+        assert!(result
+            .choices
+            .iter()
+            .map(|c| c.action)
+            .eq(expected.iter().copied()));
+    }
+    assert!(
+        search_batch(&[root(&[&[1, 2, 1]])], config, &[], &mut evaluator, &|| {
+            false
+        },)
+        .is_err()
+    );
+    assert_eq!(evaluator.rows, 2);
+}
+
+#[test]
 fn search_backups_use_owners_and_batched_roots_deduplicate_evaluations() {
     use Player::{First, Second};
     for owner in [First, Second] {
@@ -397,6 +437,7 @@ fn search_backups_use_owners_and_batched_roots_deduplicate_evaluations() {
         .unwrap();
         for root in r {
             assert_eq!(root.choices[0].visits, 2);
+            assert_eq!(root.choices[0].reply, Some(2));
             assert_eq!(root.choices[0].q, if owner == First { 0.75 } else { 0.25 });
             assert_eq!(root.visit_policy(f64::MIN_POSITIVE).unwrap(), vec![1.0]);
         }

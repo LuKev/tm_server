@@ -1,12 +1,202 @@
 # 1v1 Terra Mystica: checkpoint Elo
 
-## Competitive ratings after the Dec 19 passing correction
+## Current reference: TM-1800-v1 (Dec 24, 2026)
+
+**1800 is fixed**, not refitted. Use one opponent for every candidate:
+seed A (121201), longavg T8, previously estimated at 1808. Use its
+archived negative-FPU payment-plan search, 256 simulations, no visit
+reuse, competitive base-map draws, no auction. Never substitute seed
+B, the website player or a newer search under the same name.
+
+The [reference check](../scripts/reference_1800.py) pins the private
+weights, source and executable by hash. Run `python3 -B scripts/reference_1800.py`
+to check both seats against the archived Giants–Cultists trace.
+The private bundle is in `artifacts/az/reference-1800-v1/`. For compatible
+carry-search candidates, call `scripts.reference_1800.matches(path, frame,
+start, pairs, budget)`. The private adapter in `artifacts/az/reference-arena-v1/`
+loads the fixed opponent separately. It checks trace parity **with the
+actual candidate supplied**, then verifies the resulting games with
+the unmodified archived binary. Never commit either bundle.
+
+**Bridge convention:** the archived `parity` mode reproduces the bot
+on both sides. In that legacy CLI, `reference` means a 32-visit
+opponent, **not TM-1800-v1**. Even `archive` loads both policies from
+the first argument. For another candidate load the frozen A policy
+separately on the opponent side, as a negative-FPU `choose_plan(256)`
+session. Keep its source and weights pinned; do not pass the new
+candidate as the opponent.
+
+Use direct paired games only. Swap seats within each setup. With half
+credit for draws, report `1800 + 400 log10(score / (1 − score))`, the
+setup-paired interval transformed the same way, candidate budget and
+actual time. Keep matched-compute diagnostics separate. The older
+tables below are historical; do not add gains measured on other scales.
+
+As a cross-check, the existing seed A 2,048-visit experiment against
+this exact opponent scored 382/15/115 (76.07%) on 256 pairs, equivalent
+to 2001 [1973,2031] by paired bootstrap or [1928,2095] by Hoeffding.
+This is a retrospective re-expression, **not a new gain or a confirmed
+2000 result**. It used 10.4× the opponent's decision time. The old
+seed B matchup was against a different bot and cannot be rebased.
+
+## Direct ratings, Dec 25, 2026
+
+4,096 games against TM-1800-v1: 512 competitive setups shared by
+all four challengers, both seats. Both players received 256 fresh
+simulations per searched decision. Only the challenger retained its
+subtree. Intervals resample setups (95%). Times are total decision
+seconds under concurrent load, challenger/reference.
+
+| Source and evaluator | W/D/L | Score | Direct Elo | Seconds |
+|---|---:|---:|---:|---:|
+| A, original | 610/33/381 | 61.18% | 1879 [1864,1895] | 1373/1009 |
+| A, frontier | 622/26/376 | 62.01% | 1885 [1870,1901] | 1418/1003 |
+| B, original | 526/29/469 | 52.78% | 1819 [1802,1837] | 1185/1049 |
+| B, frontier | 515/39/470 | 52.20% | 1815 [1798,1833] | 1216/1046 |
+
+Both A configurations beat the anchor under simultaneous 95%
+Hoeffding bounds; neither B result cleared that bar. The paired
+effect of the frontier correction included zero on both sources.
+Keep A with its original evaluator and tree reuse as the control.
+This comparison is not equal-time. The [search study](terra-mystica-position-search.md)
+reports direct matches separately from these ratings.
+
+**512 fresh simulations plus reuse.** The original evaluators played
+the same 512 swapped setups against the same fixed 256-visit reference.
+The faster search kernel reproduced the earlier 256-visit traces before
+scaling. Search times are measured, not clock limits.
+
+| Source | W/D/L | Score | Direct Elo | Mean VP gap | Seconds |
+|---|---:|---:|---:|---:|---:|
+| A | 688/25/311 | 68.41% | 1934 [1917,1952] | +4.78 | 1185/1180 |
+| B | 569/38/417 | 57.42% | 1852 [1834,1870] | +0.66 | 1087/1241 |
+
+Simultaneous 95% Hoeffding rating bounds: A 1884–1990, B 1806–1900.
+Against the 256-visit challengers' scores on the same draws, the gains
+were +7.23 [4.69,9.81] and +4.64 [2.10,7.23] percentage points
+(95% paired bootstrap). This is a gain from search, not new weights.
+The setups are shared; the two estimates are not independent.
+
+**2,048 fresh simulations plus reuse.** Same 512 setup pairs and fixed
+reference. This run used the earlier, slower search implementation.
+
+| Source | W/D/L | Score | Direct Elo | Mean VP gap | Seconds |
+|---|---:|---:|---:|---:|---:|
+| A | 778/30/216 | 77.44% | 2014 [1994,2036] | +7.97 | 11965/1192 |
+| B | 650/34/340 | 65.14% | 1909 [1891,1927] | +3.04 | 10953/1252 |
+
+Simultaneous 95% Hoeffding rating bounds: A 1955–2088, B 1860–1961.
+A's point estimate exceeds 2000, but neither interval establishes a
+rating above 2000. A used 10.04× the reference's decision time and
+B 8.75×. The speedups measured elsewhere do not retroactively change
+those costs. These ratings reflect deeper search with the original
+weights, not the new position evaluator.
+
+**Independent confirmation, 12:34 UTC.** Original A weights, indexed
+tree reuse, fixed TM-1800-v1 opponent at 256. The two budgets used
+the same 2,048 new setups, both seats. Intervals after Elo are 95%
+paired setup bootstraps. H = simultaneous 95% Hoeffding bounds over
+both budgets. Seconds are total decision times, challenger/reference.
+
+| Fresh visits | W/D/L | Score | Direct Elo | H | VP gap | Seconds |
+|---|---:|---:|---:|---:|---:|---:|
+| 512 | 2744/122/1230 | 68.48% | 1935 [1926,1944] | 1909–1962 | +4.74 | 3868/4950 |
+| 4096 | 3157/145/794 | 78.85% | 2029 [2018,2040] | 1996–2065 | +8.65 | 29234/5023 |
+
+Increasing fresh visits improved the score against the reference by
+10.36 [9.08,11.65] percentage points and the margin by 3.91 [3.54,4.29]
+VP. The deeper bot clears 2000 by paired bootstrap, but not by the
+more conservative simultaneous bound. It used 5.82× the opponent's
+time. The 512 version used 0.78×. Neither was time-matched. These
+are gains from search with the existing evaluator, not new weights.
+
+**Search allocation, verified 23:34 UTC.** A with indexed reuse vs
+TM-1800-v1, 3,072 independent new setups, each played in both seats
+by both challengers. Same A weights throughout. Fixed adds 4,096
+simulations at every nonforced decision. Bank earns the same allowance,
+stops on a mathematically locked winner when replies cannot affect
+the move, and spends up to 8,192 with savings. The opponent always
+uses its archived 256. Intervals are paired setup bootstraps; H gives
+simultaneous 95% Hoeffding bounds for the two ratings.
+
+| Search | W/D/L | Score | Direct Elo | H | VP gap | Seconds, challenger/reference |
+|---|---:|---:|---:|---:|---:|---:|
+| Fixed | 4726/207/1211 | 78.61% | 2026 [2018,2035] | 1999.6–2055.0 | +8.41 | 43928/7940 |
+| Bank | 4767/204/1173 | 79.25% | 2033 [2024,2042] | 2005.8–2062.5 | +8.73 | 36879/7959 |
+
+Bank clears 2000 under both intervals. It used 4.63× the frozen
+opponent's decision time, down from 5.53× for fixed. Against that
+common opponent the paired change was +0.64 [−0.15,+1.42] score
+points and +0.315 [+0.111,+0.518] VP. The 16.0% reduction in
+candidate decision time is clear; the score change is not. This is
+neither a direct Bank-vs-Fixed result nor an equal-time rating.
+
+**Double allowance, Dec 26 03:04 UTC.** Same A network and frozen
+256-simulation opponent, first 2,048 setup pairs of the preceding
+study. Only the last row is new. Ratings use paired 95% bootstrap;
+H is simultaneous 95% Hoeffding over these three rows.
+
+| Search | W/D/L | Score | Direct Elo | H | VP gap | Seconds, challenger/reference |
+|---|---:|---:|---:|---:|---:|---:|
+| Fixed 4096 | 3137/135/824 | 78.23% | 2022 [2012,2033] | 1989.1–2059.4 | +8.36 | 29101/5255 |
+| Bank 4096 | 3178/128/790 | 79.15% | 2032 [2021,2043] | 1997.7–2070.2 | +8.75 | 24460/5269 |
+| Bank 8192 | 3294/134/668 | 82.06% | 2064 [2053,2076] | 2026.4–2107.9 | +10.03 | 52322/5780 |
+
+Doubling the deposit improved score against TM-1800-v1 by 2.91
+[1.84,3.94] percentage points and the margin by 1.28 [0.97,1.58] VP.
+Compared with fixed 4,096 these changes were +3.82 [2.72,4.91] points
+and +1.67 [1.36,1.97] VP. These are paired differences against a
+common opponent. Bank 8,192 used 9.05× the reference decision time
+under concurrent load, not equal time. This isolates search budget,
+not learning or a direct match between budgets.
+
+**Search-trained network, Dec 26 06:34 UTC.** Q epoch 3, source A,
+same bank 8,192 implementation and 2,048 paired setups as above. Both
+challengers played the archived TM-1800-v1 at 256. Only the Q row is
+new. Intervals are paired 95% bootstraps, H simultaneous 95% Hoeffding
+over the three configurations (including original bank 4,096).
+
+| Network, bank 8192 | W/D/L | Score | Direct Elo | H | VP gap | Seconds, challenger/reference |
+|---|---:|---:|---:|---:|---:|---:|
+| Original A | 3294/134/668 | 82.06% | 2064 [2053,2076] | 2026.4–2107.9 | +10.03 | 52322/5780 |
+| Q A | 3214/91/791 | 79.58% | 2036 [2025,2048] | 2001.8–2075.4 | +10.07 | 54853/5482 |
+
+Against this common reference, Q lost 2.48 [1.28,3.63] percentage
+points relative to original bank 8,192. The mean VP difference changed
+by +0.04 [−0.35,+0.44]. Against original bank 4,096's result the
+changes were +0.43 [−0.77,+1.62] points and +1.32 [0.92,1.72] VP.
+Q used 10.01× the reference's decision time under concurrent load.
+The requested interim read used the first half, not independent
+evidence. No stopping or model selection based on that read.
+Original bank 8,192 remains the strongest verified configuration.
+This is not an equal-time or direct Q-vs-original comparison.
+
+**Round-six evaluator, Dec 26 12:12 UTC.** Original A with a learned
+round-six value correction, bank 8,192 vs TM-1800-v1 at 256. Same
+2,048 seat-swapped setups as above. Only the corrected row is new.
+
+| Network, bank 8192 | W/D/L | Score | Direct Elo, paired 95% | Simultaneous H | VP gap | Seconds, challenger/reference |
+|---|---:|---:|---:|---:|---:|---:|
+| Original A | 3294/134/668 | 82.06% | 2064 [2053,2076] | 2026.4–2107.9 | +10.03 | 52322/5780 |
+| A + round-six correction | 3320/121/655 | 82.53% | 2070 [2058,2082] | 2031.3–2114.6 | +10.13 | 56280/5460 |
+
+The correction changed the score by +0.48 [−0.28,+1.21] percentage
+points, equivalent to +5.7 [−3.3,+14.4] rating points against this
+opponent. Mean margin changed by +0.10 [−0.05,+0.25] VP. Compared
+with original bank 4,096, the differences were +3.38 [2.29,4.44]
+points and +1.38 [1.06,1.70] VP. H covers these three configurations.
+The corrected player used 10.31× the reference's decision time
+under concurrent load. Highest point estimate so far, but not a
+demonstrated gain over original 8,192 or an equal-time comparison.
+Use the separate direct matches on both sources for model selection.
+
+## Historical competitive ratings after the Dec 19 passing correction
 
 Each model played its own seed's fixed 708608 reference at 32 simulations
 per side. Development estimates use 4,096 seat-swapped pairs per seed
 with half credit for draws and paired 95% Hoeffding intervals. Compare
 within a column. These are not human ratings or the separate
-[Master test at 256 simulations](terra-mystica-self-play.md#master-1850-at-256-simulations).
+[historical 256-simulation tests](terra-mystica-self-play.md#historical-256-simulation-benchmarks).
 
 | Checkpoint | 121201 | 121202 |
 | --- | --- | --- |

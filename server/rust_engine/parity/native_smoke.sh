@@ -107,7 +107,7 @@ episode=(--parent "$root/episodic" --recipe episodic --seed 781 --games 4 --upda
 margin=(--parent "$root/margin" --recipe margin --seed 781 --games 4 --updates 1 --learning-rate .0025)
 "$bin" reinforce "$root/margin-child" "${margin[@]}" | grep -F 'updates=6 natural_games=4'
 "$bin" reproduce "$root/margin-child" "${margin[@]}"
-test "$(head -c 8 "$root/margin-child.tape")" = TMPGT002
+test "$(head -c 8 "$root/margin-child.tape")" = TMPGT003
 "$bin" export "$root/margin.play" --source "$root/margin"
 "$bin" arena "$root/margin.play" "$root/competitive" --candidate-mode actor --baseline-mode actor --seed 327 --pairs 2 --simulations 2 | grep -F 'score=0.500000'
 "$bin" branch "$root/rate" --source "$root/tuned-paired-child" --recipe paired --learning-rate .000625

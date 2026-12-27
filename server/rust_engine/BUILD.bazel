@@ -27,6 +27,33 @@ rust_test(
     crate_features = _ENGINE_FEATURES,
 )
 
+# Offline experiments that exchange JSON records with scripts/.
+[
+    rust_binary(
+        name = tool,
+        srcs = ["bin/%s.rs" % tool],
+        edition = "2021",
+        deps = [":engine", "@web_crates//:serde_json"],
+    )
+    for tool in [
+        "endgame_audit",
+        "opening_audit",
+        "plan_match",
+        "position_bench",
+        "position_examples",
+        "position_labels",
+        "round_six",
+        "search_student",
+        "town_endings",
+        "tree_trajectory",
+    ]
+]
+
+rust_test(
+    name = "endgame_audit_test",
+    crate = ":endgame_audit",
+)
+
 rust_binary(
     name = "tm_az_native",
     srcs = ["bin/tm_az.rs"],

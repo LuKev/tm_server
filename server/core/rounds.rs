@@ -405,6 +405,21 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
     pub fn priests_sent(&self, seat: P) -> u8 {
         self.priests_sent[seat.into()]
     }
+    pub(crate) fn pass_points(&self, seat: P, snapshot: IncomeContext) -> i32 {
+        self.card(seat).pass_points(snapshot.buildings)
+            + self
+                .extra_card(seat)
+                .map_or(0, |card| card.pass_points(snapshot.buildings))
+            + air_favor_pass_points(snapshot.buildings, snapshot.favors[11])
+            + if self.factions[seat.into()] == Faction::Engineers
+                && snapshot.buildings.count(Building::Stronghold) != 0
+            {
+                i32::from(snapshot.engineer_bridge_count) * 3
+            } else {
+                0
+            }
+    }
+
     pub fn pass(
         &mut self,
         seat: P,
@@ -426,18 +441,7 @@ impl<P: Copy + Eq + Into<usize>, const N: usize> Rounds<P, N> {
         let i = seat.into();
         let old_card = self.card(seat);
         let snapshot = context[i];
-        let bonus = old_card.pass_points(snapshot.buildings)
-            + self
-                .extra_card(seat)
-                .map_or(0, |card| card.pass_points(snapshot.buildings))
-            + air_favor_pass_points(snapshot.buildings, snapshot.favors[11])
-            + if self.factions[i] == Faction::Engineers
-                && snapshot.buildings.count(Building::Stronghold) != 0
-            {
-                i32::from(snapshot.engineer_bridge_count) * 3
-            } else {
-                0
-            };
+        let bonus = self.pass_points(seat, snapshot);
         let wallet = next.wallet_mut(seat);
         wallet.points = wallet
             .points
