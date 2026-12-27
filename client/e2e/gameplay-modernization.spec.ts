@@ -4,6 +4,18 @@ import { makeBaseGameState } from './support/gameStateFactory'
 import { acknowledgeLastAction, clearSentMessages, emitWs, installMockWebSocket, waitForPerformAction, waitForSocketReady } from './support/mockWebSocket'
 import { clickHex } from './support/uiInteractions'
 
+test('mobile Cards waits for the requested game before scrolling on reload', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 })
+  await installMockWebSocket(page)
+  await page.goto('/game/test-game')
+  await waitForSocketReady(page)
+  const cards = page.getByRole('navigation', { name: 'Game sections' }).getByRole('button', { name: 'Cards' })
+  await expect(cards).toBeDisabled()
+  await emitWs(page, { type: 'game_state_update', payload: makeBaseGameState({ id: 'test-game' }) })
+  await cards.click()
+  await expect(page.getByTestId('passing-tiles')).toBeInViewport()
+})
+
 async function openGame(page: Page, state = makeBaseGameState()): Promise<void> {
   state.players.p1.resources.power.powerIII = 12
   await installMockWebSocket(page)

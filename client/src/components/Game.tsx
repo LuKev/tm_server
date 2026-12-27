@@ -2588,7 +2588,7 @@ export const Game = () => {
           <nav aria-label="Game sections" className="mobile-game-nav">
             {convertButton}
             {Object.entries({ turn: 'Turn', board: 'Map', passing: 'Cards', playerBoards: 'Players', cult: 'Cults', towns: 'Tiles' }).map(([panel, label]) => (
-              <button key={panel} type="button" onClick={() => { jumpToPanel(panel) }}>{label}</button>
+              <button key={panel} type="button" disabled={gameState?.id !== gameId} onClick={() => { jumpToPanel(panel) }}>{label}</button>
             ))}
           </nav>
         )}
